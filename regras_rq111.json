@@ -525,6 +525,18 @@
           {"ponto": 5, "desvio": 1.5, "tipo_desvio": "fixo", "min": 3.50, "max": 6.50},
           {"ponto": 8, "desvio": 1.5, "tipo_desvio": "fixo", "min": 6.50, "max": 9.50}
         ]
+      },
+      {
+        "grandeza": "Umidade Relativa",
+        "unidade": "%UR",
+        "palavras_grandeza": ["umidade", "umidade relativa", "%ur", "ur", "rh"],
+        "desvio_padrao": 7.0,
+        "tipo_desvio_padrao": "fixo",
+        "pontos": [
+          {"ponto": 50, "desvio": 7.0, "tipo_desvio": "fixo", "min": 43.00, "max": 57.00},
+          {"ponto": 60, "desvio": 7.0, "tipo_desvio": "fixo", "min": 53.00, "max": 67.00},
+          {"ponto": 70, "desvio": 7.0, "tipo_desvio": "fixo", "min": 63.00, "max": 77.00}
+        ]
       }
     ]
   },
@@ -542,6 +554,18 @@
           {"ponto": -5, "desvio": 1.5, "tipo_desvio": "fixo", "min": -6.50, "max": -3.50},
           {"ponto": -10, "desvio": 1.5, "tipo_desvio": "fixo", "min": -11.50, "max": -8.50},
           {"ponto": -20, "desvio": 1.5, "tipo_desvio": "fixo", "min": -21.50, "max": -18.50}
+        ]
+      },
+      {
+        "grandeza": "Umidade Relativa",
+        "unidade": "%UR",
+        "palavras_grandeza": ["umidade", "umidade relativa", "%ur", "ur", "rh"],
+        "desvio_padrao": 7.0,
+        "tipo_desvio_padrao": "fixo",
+        "pontos": [
+          {"ponto": 52, "desvio": 7.0, "tipo_desvio": "fixo", "min": 45.00, "max": 59.00},
+          {"ponto": 62, "desvio": 7.0, "tipo_desvio": "fixo", "min": 55.00, "max": 69.00},
+          {"ponto": 72, "desvio": 7.0, "tipo_desvio": "fixo", "min": 65.00, "max": 79.00}
         ]
       }
     ]
@@ -564,7 +588,7 @@
       },
       {
         "grandeza": "Umidade",
-        "unidade": "%",
+        "unidade": "%UR",
         "palavras_grandeza": ["umidade", "ur", "rh", "%"],
         "desvio_padrao": 7.0,
         "tipo_desvio_padrao": "fixo",

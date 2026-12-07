@@ -208,7 +208,23 @@ def _linha_bate_chave(texto_norm, chaves):
     return False
 
 
+def _parametro_umidade_padrao(parametros):
+    for param in parametros:
+        if "umidade" in normalizar(param.get("grandeza", "")):
+            return param
+    return {
+        "grandeza": "Umidade Relativa",
+        "unidade": "%UR",
+        "desvio_padrao": 7.0,
+        "tipo_desvio_padrao": "fixo",
+        "pontos": [],
+    }
+
+
 def _selecionar_parametro(parametros, linha_norm, contexto_norm, contexto_pressao):
+    if re.match(r"^(?:%ur|%rh|ur|rh)\s+[\d,\.\-−]", linha_norm):
+        return _parametro_umidade_padrao(parametros)
+
     if len(parametros) == 1:
         return parametros[0]
 
@@ -218,7 +234,6 @@ def _selecionar_parametro(parametros, linha_norm, contexto_norm, contexto_pressa
         (r"^bpm\s+[\d,\.\-−]", "frequencia cardiaca"),
         (r"^(?:brpm|rpm)\s+[\d,\.\-−]", "respiracao"),
         (r"^(?:°c|oc|c)\s+[\d,\.\-−]", "temperatura"),
-        (r"^(?:%ur|%rh|ur|rh)\s+[\d,\.\-−]", "umidade"),
     ]
     for padrao_unid, alvo_grandeza in mapa_unidades_inicio:
         if re.match(padrao_unid, linha_norm):
@@ -302,7 +317,18 @@ def _buscar_ou_calcular_regra_ponto(param, valor_referencia):
     }, True
 
 
-def _avaliar_ponto(param, ponto_nominal, ponto_lido, erro_val, inc_val):
+def _rotulo_grandeza_com_sensor(grandeza_base, sensor_atual):
+    if not sensor_atual:
+        return grandeza_base
+    g_norm = normalizar(grandeza_base)
+    if "umidade" in g_norm:
+        return f"Umidade Relativa ({sensor_atual})"
+    if "temperatura" in g_norm:
+        return f"Temperatura ({sensor_atual})"
+    return grandeza_base
+
+
+def _avaliar_ponto(param, ponto_nominal, ponto_lido, erro_val, inc_val, sensor_atual=""):
     regra_ponto, ponto_antigo = _buscar_ou_calcular_regra_ponto(param, ponto_nominal)
     if not regra_ponto:
         return None
@@ -325,9 +351,10 @@ def _avaliar_ponto(param, ponto_nominal, ponto_lido, erro_val, inc_val):
         dentro_limites = ((float(lim_min) - 1.5) <= ponto_lido <= (float(lim_max) + 1.5))
 
     aprovado = dentro_tolerancia and dentro_limites
+    grandeza_exibicao = _rotulo_grandeza_com_sensor(param.get("grandeza", ""), sensor_atual)
 
     return {
-        "Grandeza": param.get("grandeza", ""),
+        "Grandeza": grandeza_exibicao,
         "Unidade": param.get("unidade", ""),
         "Ponto Nominal": fmt_num(ponto_nominal),
         "Ponto Lido": fmt_num(ponto_lido),
@@ -358,11 +385,13 @@ def _extrair_linhas_unidade_lrm(texto_norm, parametros):
         if None in (val1, val2, inc_val):
             continue
 
-        alvo_grandeza = "umidade" if "ur" in unid_raw else "temperatura"
-        param = next(
-            (p for p in parametros if alvo_grandeza in normalizar(p.get("grandeza", ""))),
-            parametros[0],
-        )
+        if "ur" in unid_raw:
+            param = _parametro_umidade_padrao(parametros)
+        else:
+            param = next(
+                (p for p in parametros if "temperatura" in normalizar(p.get("grandeza", ""))),
+                parametros[0],
+            )
         item = _avaliar_ponto(param, val1, val2, erro_val, inc_val)
         if item and item not in itens:
             itens.append(item)
@@ -389,6 +418,7 @@ def validar_pontos_dinamico(texto_pdf, equipamento, regras):
     capturando_tabela = False
     contexto_grandeza = ""
     contexto_pressao = ""
+    sensor_atual = ""
 
     for linha in linhas:
         l_low = linha.lower().strip()
@@ -419,6 +449,7 @@ def validar_pontos_dinamico(texto_pdf, equipamento, regras):
             "legendas para interpretacao",
         ]):
             capturando_tabela = False
+            sensor_atual = ""
             continue
 
         if (
@@ -432,6 +463,11 @@ def validar_pontos_dinamico(texto_pdf, equipamento, regras):
 
         if not capturando_tabela:
             continue
+
+        if "sensor interno" in linha_norm:
+            sensor_atual = "Sensor Interno - IN"
+        elif "sensor externo" in linha_norm:
+            sensor_atual = "Sensor Externo - OUT"
 
         if "sistolica" in linha_norm:
             contexto_pressao = "sistolica"
@@ -510,7 +546,7 @@ def validar_pontos_dinamico(texto_pdf, equipamento, regras):
             ponto_nominal = val1
             ponto_lido = val2
 
-        item = _avaliar_ponto(param, ponto_nominal, ponto_lido, erro_val, inc_val)
+        item = _avaliar_ponto(param, ponto_nominal, ponto_lido, erro_val, inc_val, sensor_atual=sensor_atual)
         if item and item not in pontos_extraidos:
             pontos_extraidos.append(item)
 
