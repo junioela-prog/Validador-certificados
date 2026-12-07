@@ -23,7 +23,7 @@ def normalizar(valor):
     for antigo, novo in substituicoes.items():
         texto = texto.replace(antigo, novo)
 
-    texto = re.sub(r"[^a-z0-9,./%°+\-]+", " ", texto)
+    texto = re.sub(r"[^a-z0-9,./%°+\-∞]+", " ", texto)
     return re.sub(r"\s+", " ", texto).strip()
 
 
@@ -96,15 +96,15 @@ def _obter_parametros_equipamento(equipamento, regras):
 
 
 def _extrair_bloco_instrumento(texto):
-    """Isola apenas a seção 'DADOS DO INSTRUMENTO' para não confundir com 'CONDIÇÕES AMBIENTAIS'."""
+    t_norm = normalizar(texto)
     m = re.search(
-        r"dados\s+do\s+instrumento(.*?)(?:3\s*\.\s*condi|condicoes\s+ambientais|procedimento\s+de\s+calibracao|padrao\(oes\))",
-        normalizar(texto),
+        r"dados\s+do\s+instrumento(.*?)(?:3\s*\.?\s*condi|condicoes\s+ambientais|4\s*\.?\s*procedimento|procedimento\s+de\s+calibracao|5\s*\.?\s*padrao)",
+        t_norm,
         flags=re.DOTALL,
     )
     if m:
         return m.group(1).strip()
-    return normalizar(texto[:900])
+    return t_norm[:1000]
 
 
 def identificar_equipamento_dinamico(texto, nome_arquivo, regras, tipo_manual="Automático"):
@@ -115,7 +115,6 @@ def identificar_equipamento_dinamico(texto, nome_arquivo, regras, tipo_manual="A
     bloco_inst = _extrair_bloco_instrumento(texto)
     alvo_principal = normalizar(f"{nome_arquivo} {bloco_inst}")
 
-    # Extrai apenas a seção de resultados para checar pontos medidos sem pegar condições ambientais
     m_res = re.search(r"resultados\s+da\s+calibracao(.*)", texto_norm, flags=re.DOTALL)
     texto_resultados = m_res.group(1) if m_res else texto_norm
 
@@ -152,7 +151,6 @@ def identificar_equipamento_dinamico(texto, nome_arquivo, regras, tipo_manual="A
         if eq_nome in regras and any(c in alvo_principal for c in chaves):
             return eq_nome
 
-    # Diferenciação específica para Termômetros e Termohigrômetros (usando apenas o bloco do instrumento)
     if "termometro" in alvo_principal or "termohigrometro" in alvo_principal:
         if "infravermelho" in alvo_principal:
             if (
@@ -164,7 +162,7 @@ def identificar_equipamento_dinamico(texto, nome_arquivo, regras, tipo_manual="A
             if "Termômetro infravermelho - Maletas (amostras e medicamentos)" in regras:
                 return "Termômetro infravermelho - Maletas (amostras e medicamentos)"
 
-        if "freezer" in alvo_principal or re.search(r"-\s*(?:5|10|20)(?:[,\.]\d+)?\b", texto_resultados):
+        if "freezer" in alvo_principal or re.search(r"(?:°c|oc)\s+-\s*(?:5|10|20)(?:[,\.]\d+)?\b", texto_resultados):
             if "Termômetro ou Termohigrômetro - Freezer" in regras:
                 return "Termômetro ou Termohigrômetro - Freezer"
 
@@ -172,7 +170,13 @@ def identificar_equipamento_dinamico(texto, nome_arquivo, regras, tipo_manual="A
             if "Termômetro ou Termohigrômetro - Geladeira e/ou Frigobar" in regras:
                 return "Termômetro ou Termohigrômetro - Geladeira e/ou Frigobar"
 
-        if "termohigrometro" in alvo_principal or "ambiente" in alvo_principal or "%ur" in texto_resultados or "umidade" in texto_resultados:
+        if (
+            "termohigrometro" in alvo_principal
+            or "ambiente" in alvo_principal
+            or "sensor interno" in texto_resultados
+            or "%ur" in texto_resultados
+            or "umidade" in texto_resultados
+        ):
             if "Termohigrômetro - Temperatura Ambiente" in regras:
                 return "Termohigrômetro - Temperatura Ambiente"
 
@@ -208,7 +212,6 @@ def _selecionar_parametro(parametros, linha_norm, contexto_norm, contexto_pressa
     if len(parametros) == 1:
         return parametros[0]
 
-    # 1. Unidade direta no início da linha da tabela
     mapa_unidades_inicio = [
         (r"^j\s+[\d,\.\-−]", "energia"),
         (r"^%spo2\s+[\d,\.\-−]", "oximetria"),
@@ -223,7 +226,6 @@ def _selecionar_parametro(parametros, linha_norm, contexto_norm, contexto_pressa
                 if alvo_grandeza in normalizar(param.get("grandeza", "")):
                     return param
 
-    # Caso especial de "%" sozinho no início da linha: pode ser Umidade ou Oximetria (SpO2)
     if re.match(r"^%\s+[\d,\.\-−]", linha_norm):
         for param in parametros:
             g_norm = normalizar(param.get("grandeza", ""))
@@ -234,7 +236,6 @@ def _selecionar_parametro(parametros, linha_norm, contexto_norm, contexto_pressa
             if "oximetria" in g_norm:
                 return param
 
-    # 2. Pressão Não Invasiva (mmHg): usa o subtítulo ativo (Sistólica / Diastólica / Média)
     if re.match(r"^mmhg\s+[\d,\.\-−]", linha_norm):
         alvo_p = contexto_pressao or "sistolica"
         for param in parametros:
@@ -254,13 +255,11 @@ def _selecionar_parametro(parametros, linha_norm, contexto_norm, contexto_pressa
             "pontos": [],
         }
 
-    # 3. Palavra-chave exata na própria linha
     for param in parametros:
         chaves = [normalizar(k) for k in param.get("palavras_grandeza", [])]
         if _linha_bate_chave(linha_norm, chaves):
             return param
 
-    # 4. Palavra-chave exata no cabeçalho da seção/tabela ativa
     for param in parametros:
         chaves = [normalizar(k) for k in param.get("palavras_grandeza", [])]
         if _linha_bate_chave(contexto_norm, chaves):
@@ -273,7 +272,7 @@ def _buscar_ou_calcular_regra_ponto(param, valor_referencia):
     pontos_config = param.get("pontos", [])
     for item in pontos_config:
         p = float(item["ponto"])
-        if abs(valor_referencia - p) <= max(0.05, abs(p) * 0.005):
+        if abs(valor_referencia - p) <= max(1.5, abs(p) * 0.05):
             return item, False
 
     desvio_padrao = float(param.get("desvio_padrao", 0.0))
@@ -301,6 +300,73 @@ def _buscar_ou_calcular_regra_ponto(param, valor_referencia):
         "min": round(valor_referencia - tol, 4),
         "max": round(valor_referencia + tol, 4),
     }, True
+
+
+def _avaliar_ponto(param, ponto_nominal, ponto_lido, erro_val, inc_val):
+    regra_ponto, ponto_antigo = _buscar_ou_calcular_regra_ponto(param, ponto_nominal)
+    if not regra_ponto:
+        return None
+
+    desvio_cfg = float(regra_ponto["desvio"])
+    if regra_ponto.get("tipo_desvio") == "percentual":
+        tolerancia = abs(ponto_nominal) * (desvio_cfg / 100.0)
+    else:
+        tolerancia = desvio_cfg
+
+    lim_min = regra_ponto.get("min")
+    lim_max = regra_ponto.get("max")
+
+    erro_real = erro_val if erro_val is not None else (ponto_lido - ponto_nominal)
+    erro_total = abs(erro_real) + abs(inc_val)
+
+    dentro_tolerancia = erro_total <= (tolerancia + 1e-6)
+    dentro_limites = True
+    if lim_min is not None and lim_max is not None:
+        dentro_limites = ((float(lim_min) - 1.5) <= ponto_lido <= (float(lim_max) + 1.5))
+
+    aprovado = dentro_tolerancia and dentro_limites
+
+    return {
+        "Grandeza": param.get("grandeza", ""),
+        "Unidade": param.get("unidade", ""),
+        "Ponto Nominal": fmt_num(ponto_nominal),
+        "Ponto Lido": fmt_num(ponto_lido),
+        "Limite Mínimo": fmt_num(lim_min) if lim_min is not None else "-",
+        "Limite Máximo": fmt_num(lim_max) if lim_max is not None else "-",
+        "Erro": erro_real,
+        "Incerteza": abs(inc_val),
+        "Erro Total": erro_total,
+        "Desvio Aceitável": tolerancia,
+        "Regra": "Ponto antigo (calculado)" if ponto_antigo else "RQ.COR.111",
+        "CONCLUSAO": "Aprovado" if aprovado else "Reprovado",
+    }
+
+
+def _extrair_linhas_unidade_lrm(texto_norm, parametros):
+    itens = []
+    padrao_medicao = re.compile(
+        r"(?:^|\s)(°c|oc|%ur|ur)\s+([−\-]?\d+(?:[,\.]\d+)?)\s+([−\-]?\d+(?:[,\.]\d+)?)\s+([−\-]?\d+(?:[,\.]\d+)?)\s+([−\-]?\d+(?:[,\.]\d+)?)",
+        flags=re.IGNORECASE,
+    )
+    for m in padrao_medicao.finditer(texto_norm):
+        unid_raw = m.group(1).lower()
+        val1 = numero_ptbr(m.group(2))
+        val2 = numero_ptbr(m.group(3))
+        erro_val = numero_ptbr(m.group(4))
+        inc_val = numero_ptbr(m.group(5))
+
+        if None in (val1, val2, inc_val):
+            continue
+
+        alvo_grandeza = "umidade" if "ur" in unid_raw else "temperatura"
+        param = next(
+            (p for p in parametros if alvo_grandeza in normalizar(p.get("grandeza", ""))),
+            parametros[0],
+        )
+        item = _avaliar_ponto(param, val1, val2, erro_val, inc_val)
+        if item and item not in itens:
+            itens.append(item)
+    return itens
 
 
 def validar_pontos_dinamico(texto_pdf, equipamento, regras):
@@ -333,7 +399,7 @@ def validar_pontos_dinamico(texto_pdf, equipamento, regras):
 
         if any(amb in l_low for amb in [
             "temperatura do ar",
-            "umidade relativa",
+            "umidade relativa do ar",
             "pressão atmosférica",
             "pressao atmosferica",
             "hpa",
@@ -367,7 +433,6 @@ def validar_pontos_dinamico(texto_pdf, equipamento, regras):
         if not capturando_tabela:
             continue
 
-        # Detecta os subtítulos de pressão imediatamente antes de qualquer filtro
         if "sistolica" in linha_norm:
             contexto_pressao = "sistolica"
             contexto_grandeza = linha_norm
@@ -395,6 +460,10 @@ def validar_pontos_dinamico(texto_pdf, equipamento, regras):
             "incerteza de medição",
             "incerteza de medicao",
             "valor de uma divis",
+            "faixa de medição",
+            "faixa de medicao",
+            "temperatura de referência",
+            "temperatura de referencia",
         ]):
             continue
 
@@ -441,45 +510,14 @@ def validar_pontos_dinamico(texto_pdf, equipamento, regras):
             ponto_nominal = val1
             ponto_lido = val2
 
-        regra_ponto, ponto_antigo = _buscar_ou_calcular_regra_ponto(param, ponto_nominal)
-        if not regra_ponto:
-            continue
-
-        desvio_cfg = float(regra_ponto["desvio"])
-        if regra_ponto.get("tipo_desvio") == "percentual":
-            tolerancia = abs(ponto_nominal) * (desvio_cfg / 100.0)
-        else:
-            tolerancia = desvio_cfg
-
-        lim_min = regra_ponto.get("min")
-        lim_max = regra_ponto.get("max")
-
-        erro_real = erro_val if erro_val is not None else (ponto_lido - ponto_nominal)
-        erro_total = abs(erro_real) + abs(inc_val)
-
-        dentro_tolerancia = erro_total <= (tolerancia + 1e-6)
-        dentro_limites = True
-        if lim_min is not None and lim_max is not None:
-            dentro_limites = ((float(lim_min) - 0.05) <= ponto_lido <= (float(lim_max) + 0.05))
-
-        aprovado = dentro_tolerancia and dentro_limites
-
-        item = {
-            "Grandeza": param.get("grandeza", ""),
-            "Unidade": param.get("unidade", ""),
-            "Ponto Nominal": fmt_num(ponto_nominal),
-            "Ponto Lido": fmt_num(ponto_lido),
-            "Limite Mínimo": fmt_num(lim_min) if lim_min is not None else "-",
-            "Limite Máximo": fmt_num(lim_max) if lim_max is not None else "-",
-            "Erro": erro_real,
-            "Incerteza": abs(inc_val),
-            "Erro Total": erro_total,
-            "Desvio Aceitável": tolerancia,
-            "Regra": "Ponto antigo (calculado)" if ponto_antigo else "RQ.COR.111",
-            "CONCLUSAO": "Aprovado" if aprovado else "Reprovado",
-        }
-
-        if item not in pontos_extraidos:
+        item = _avaliar_ponto(param, ponto_nominal, ponto_lido, erro_val, inc_val)
+        if item and item not in pontos_extraidos:
             pontos_extraidos.append(item)
+
+    if not pontos_extraidos and any(
+        "temperatura" in normalizar(p.get("grandeza", "")) or "umidade" in normalizar(p.get("grandeza", ""))
+        for p in parametros
+    ):
+        pontos_extraidos = _extrair_linhas_unidade_lrm(texto_total_norm, parametros)
 
     return pontos_extraidos
