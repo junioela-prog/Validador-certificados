@@ -1,3 +1,4 @@
+import base64
 import calendar
 import hashlib
 import json
@@ -9,10 +10,11 @@ from html import escape
 import pandas as pd
 import pdfplumber
 import streamlit as st
+import streamlit.components.v1 as components
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import getSampleStyleSheet
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+from reportlab.platypus import Image as RLImage, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from motor_rq111 import (
     carregar_regras,
@@ -347,13 +349,177 @@ def calcular_status_geral(pontos, padroes_utilizados):
     return "APROVADO — todos os pontos estão dentro dos limites e desvios aceitáveis"
 
 
-def gerar_hash_assinatura(nome_tecnico, numero_os, arquivo_nome, metadados, pontos):
+def quadro_assinatura_opcional(uid):
+    """
+    Quadro HTML5 Canvas para assinatura com o mouse (opcional).
+    Ao clicar em 'Salvar desenho no relatório', o base64 é gravado no sessionStorage/input oculto do Streamlit.
+    """
+    state_key = f"assinatura_b64_{uid}"
+    if state_key not in st.session_state:
+        st.session_state[state_key] = ""
+
+    html_code = f"""
+    <div style="font-family: sans-serif; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 6px;">
+      <div style="font-size: 13px; font-weight: 600; color: #334155;">
+        Assinatura no quadro (opcional — você pode assinar aqui com o mouse ou liberar apenas com seu nome)
+      </div>
+      <canvas id="pad_{uid}" width="420" height="125"
+              style="border: 1.5px solid #64748b; border-radius: 6px; background-color: #ffffff; cursor: crosshair; touch-action: none;">
+      </canvas>
+      <div style="display: flex; gap: 10px; align-items: center;">
+        <button type="button" id="btn_limpar_{uid}"
+                style="padding: 5px 12px; border: 1px solid #cbd5e1; border-radius: 5px; background: #f8fafc; cursor: pointer; font-size: 12px;">
+          🧹 Limpar quadro
+        </button>
+        <button type="button" id="btn_aplicar_{uid}"
+                style="padding: 5px 14px; border: 1px solid #0f766e; border-radius: 5px; background: #0f766e; color: #ffffff; cursor: pointer; font-size: 12px; font-weight: 600;">
+          ✅ Anexar desenho ao PDF
+        </button>
+        <span id="status_{uid}" style="font-size: 12px; color: #475569;"></span>
+      </div>
+    </div>
+
+    <script>
+      (function() {{
+        const canvas = document.getElementById("pad_{uid}");
+        const ctx = canvas.getContext("2d");
+        const statusEl = document.getElementById("status_{uid}");
+        const btnLimpar = document.getElementById("btn_limpar_{uid}");
+        const btnAplicar = document.getElementById("btn_aplicar_{uid}");
+        let desenhando = false;
+        let temTraco = false;
+
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.strokeStyle = "#0b2545";
+        ctx.lineWidth = 2.4;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+
+        function getPos(e) {{
+          const rect = canvas.getBoundingClientRect();
+          const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+          const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+          return {{
+            x: (clientX - rect.left) * (canvas.width / rect.width),
+            y: (clientY - rect.top) * (canvas.height / rect.height)
+          }};
+        }}
+
+        function iniciar(e) {{
+          e.preventDefault();
+          desenhando = true;
+          const pos = getPos(e);
+          ctx.beginPath();
+          ctx.moveTo(pos.x, pos.y);
+        }}
+
+        function mover(e) {{
+          if (!desenhando) return;
+          e.preventDefault();
+          const pos = getPos(e);
+          ctx.lineTo(pos.x, pos.y);
+          ctx.stroke();
+          temTraco = true;
+        }}
+
+        function finalizar() {{
+          desenhando = false;
+        }}
+
+        canvas.addEventListener("mousedown", iniciar);
+        canvas.addEventListener("mousemove", mover);
+        window.addEventListener("mouseup", finalizar);
+
+        canvas.addEventListener("touchstart", iniciar, {{ passive: false }});
+        canvas.addEventListener("touchmove", mover, {{ passive: false }});
+        window.addEventListener("touchend", finalizar);
+
+        btnLimpar.addEventListener("click", function() {{
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          temTraco = false;
+          statusEl.textContent = "Quadro limpo.";
+          statusEl.style.color = "#475569";
+          try {{
+            const parentDoc = window.parent.document;
+            const inputEl = parentDoc.querySelector('input[aria-label="dados_assinatura_{uid}"]');
+            if (inputEl) {{
+              const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+              nativeSetter.call(inputEl, "");
+              inputEl.dispatchEvent(new Event("input", {{ bubbles: true }}));
+              inputEl.dispatchEvent(new Event("change", {{ bubbles: true }}));
+            }}
+          }} catch (err) {{}}
+        }});
+
+        btnAplicar.addEventListener("click", function() {{
+          if (!temTraco) {{
+            statusEl.textContent = "Desenhe antes de anexar.";
+            statusEl.style.color = "#b45309";
+            return;
+          }}
+          const dataUrl = canvas.toDataURL("image/png");
+          try {{
+            const parentDoc = window.parent.document;
+            const inputEl = parentDoc.querySelector('input[aria-label="dados_assinatura_{uid}"]');
+            if (inputEl) {{
+              const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+              nativeSetter.call(inputEl, dataUrl);
+              inputEl.dispatchEvent(new Event("input", {{ bubbles: true }}));
+              inputEl.dispatchEvent(new Event("change", {{ bubbles: true }}));
+              statusEl.textContent = "✅ Desenho anexado ao PDF!";
+              statusEl.style.color = "#0f766e";
+            }}
+          }} catch (err) {{
+            statusEl.textContent = "Desenho capturado.";
+          }}
+        }});
+      }})();
+    </script>
+    """
+    components.html(html_code, height=195)
+
+    # Campo sincronizado com o canvas (oculto visualmente via CSS)
+    st.markdown(
+        f"""
+        <style>
+        div[data-testid="stTextInput"]:has(input[aria-label="dados_assinatura_{uid}"]) {{
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            overflow: hidden;
+            opacity: 0;
+            pointer-events: none;
+        }}
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+    data_url_atual = st.text_input(
+        f"dados_assinatura_{uid}",
+        key=state_key,
+        label_visibility="collapsed",
+    )
+
+    if data_url_atual and data_url_atual.startswith("data:image/png;base64,"):
+        try:
+            return base64.b64decode(data_url_atual.split(",", 1)[1])
+        except Exception:
+            return None
+    return None
+
+
+def gerar_hash_assinatura(responsavel, matricula, numero_os, arquivo_nome, metadados, pontos, assinatura_bytes=None):
+    hash_img = hashlib.sha256(assinatura_bytes).hexdigest()[:16] if assinatura_bytes else "NOME_ELETRONICO"
     payload = {
-        "nome": nome_tecnico,
+        "responsavel": responsavel,
+        "matricula": matricula,
         "os": numero_os,
         "arquivo": arquivo_nome,
         "certificado": metadados.get("Nº do Certificado", ""),
         "qtd_pontos": len(pontos),
+        "assinatura": hash_img,
     }
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()[:16].upper()
@@ -361,7 +527,7 @@ def gerar_hash_assinatura(nome_tecnico, numero_os, arquivo_nome, metadados, pont
 
 def gerar_relatorio_pdf(nome_usuario, numero_os, arquivo_nome, metadados,
                         padroes_utilizados, pontos, status_geral, alertas_observacao,
-                        assinatura_info):
+                        fechamento_info):
     buffer = BytesIO()
     doc = SimpleDocTemplate(
         buffer, pagesize=landscape(A4), rightMargin=24, leftMargin=24,
@@ -460,30 +626,43 @@ def gerar_relatorio_pdf(nome_usuario, numero_os, arquivo_nome, metadados,
         for alerta in alertas_observacao:
             conteudo.append(Paragraph(f"• {escape(alerta)}", estilos["Normal"]))
 
-    if assinatura_info:
+    if fechamento_info:
         conteudo.extend([
             Spacer(1, 14),
-            Paragraph("Assinatura e Liberação Técnica", estilos["Heading2"]),
+            Paragraph("Dados de Fechamento e Liberação Técnica", estilos["Heading2"]),
         ])
-        dados_ass = [[
-            "Assinado eletronicamente por",
-            "Ordem de Serviço (OS)",
-            "Data / Hora da Assinatura",
-            "Código de Verificação (SHA-256)",
+        if fechamento_info.get("assinatura_bytes"):
+            celula_assinatura = RLImage(
+                BytesIO(fechamento_info["assinatura_bytes"]), width=140, height=40, kind="proportional"
+            )
+        else:
+            celula_assinatura = Paragraph(
+                f"<i>Assinado eletronicamente por<br/><b>{escape(fechamento_info.get('responsavel', ''))}</b></i>",
+                estilos["Normal"],
+            )
+
+        dados_fech = [[
+            "Data / Hora",
+            "Responsável",
+            "Matrícula",
+            "Assinatura",
+            "Cód. Verificação",
         ], [
-            escape(assinatura_info.get("assinante", nome_usuario)),
-            escape(numero_os),
-            escape(assinatura_info.get("data_hora", "")),
-            escape(assinatura_info.get("hash", "")),
+            escape(f"{fechamento_info.get('data', '')} {fechamento_info.get('hora', '')}".strip()),
+            escape(fechamento_info.get("responsavel", "")),
+            escape(fechamento_info.get("matricula", "") or "Não informada"),
+            celula_assinatura,
+            escape(fechamento_info.get("hash", "")),
         ]]
-        tab_ass = Table(dados_ass, colWidths=[240, 150, 170, 190])
-        tab_ass.setStyle(TableStyle([
+        tab_fech = Table(dados_fech, colWidths=[115, 200, 100, 195, 140])
+        tab_fech.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), colors.lightgrey),
             ("GRID", (0, 0), (-1, -1), 0.4, colors.grey),
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("ALIGN", (3, 1), (3, 1), "CENTER"),
             ("FONTSIZE", (0, 0), (-1, -1), 8),
         ]))
-        conteudo.append(tab_ass)
+        conteudo.append(tab_fech)
 
     doc.build(conteudo)
     buffer.seek(0)
@@ -621,58 +800,90 @@ if pdf_files:
             else:
                 st.error(status_geral)
 
-            st.write("### ✍️ Assinatura e Liberação Técnica")
+            st.write("### ✍️ Dados de Fechamento Técnico")
             aprovado_geral = status_geral.startswith("APROVADO")
             dados_tecnico_ok = bool(nome_usuario.strip() and numero_os.strip())
-            assinatura_info = None
+            fechamento_info = None
 
             if not aprovado_geral:
                 st.error(
                     "🚫 **Bloqueado:** O certificado possui não conformidade ou pendência. "
-                    "O download do PDF de aprovação só é liberado quando todos os pontos e padrões estiverem aprovados."
+                    "O fechamento técnico e o download do PDF de aprovação só são liberados quando todos os pontos e padrões estiverem aprovados."
                 )
             elif not dados_tecnico_ok:
                 st.warning(
-                    "⚠️ **Preencha o Nome do técnico responsável e o Número da OS** no topo da página para liberar a assinatura e o PDF."
+                    "⚠️ **Preencha o Nome do técnico responsável e o Número da OS** no topo da página para habilitar o fechamento técnico e o PDF."
                 )
             else:
                 with st.container(border=True):
+                    agora = datetime.now()
+                    f_col1, f_col2 = st.columns(2)
+                    with f_col1:
+                        data_fech = st.date_input(
+                            "Data",
+                            value=agora.date(),
+                            format="DD/MM/YYYY",
+                            key=f"data_fech_{nome_seguro}",
+                        )
+                    with f_col2:
+                        hora_fech = st.text_input(
+                            "Hora",
+                            value=agora.strftime("%H:%M"),
+                            key=f"hora_fech_{nome_seguro}",
+                        )
+
+                    f_col3, f_col4 = st.columns(2)
+                    with f_col3:
+                        resp_fech = st.text_input(
+                            "Responsável",
+                            value=nome_usuario.strip(),
+                            key=f"resp_fech_{nome_seguro}",
+                        )
+                    with f_col4:
+                        mat_fech = st.text_input(
+                            "Matrícula",
+                            placeholder="Ex.: 6754",
+                            key=f"mat_fech_{nome_seguro}",
+                        )
+
                     confirmar = st.checkbox(
                         "Conferi os dados extraídos, a validade dos padrões e os limites calculados conforme RQ.COR.111.",
                         key=f"conferir_{nome_seguro}",
                     )
-                    assinatura_digitada = st.text_input(
-                        "Assinatura do técnico (confirme seu nome completo ou iniciais)",
-                        value=nome_usuario.strip(),
-                        key=f"rubrica_ass_{nome_seguro}",
-                    )
 
-                    if confirmar and assinatura_digitada.strip():
+                    assinatura_bytes = quadro_assinatura_opcional(nome_seguro)
+
+                    # Libera se marcou a conferência E (tem o nome do responsável preenchido OU desenhou no quadro)
+                    if confirmar and (resp_fech.strip() or assinatura_bytes):
+                        responsavel_final = resp_fech.strip() or nome_usuario.strip()
                         hash_ass = gerar_hash_assinatura(
-                            assinatura_digitada.strip(),
+                            responsavel_final,
+                            mat_fech.strip(),
                             numero_os.strip(),
                             pdf_file.name,
                             metadados,
                             pontos,
+                            assinatura_bytes,
                         )
-                        chave_ts = f"ts_ass_{nome_seguro}_{hash_ass}"
-                        if chave_ts not in st.session_state:
-                            st.session_state[chave_ts] = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
-                        assinatura_info = {
-                            "assinante": assinatura_digitada.strip(),
-                            "data_hora": st.session_state[chave_ts],
+                        fechamento_info = {
+                            "data": data_fech.strftime("%d/%m/%Y"),
+                            "hora": hora_fech.strip(),
+                            "responsavel": responsavel_final,
+                            "matricula": mat_fech.strip(),
+                            "assinatura_bytes": assinatura_bytes,
                             "hash": hash_ass,
                         }
+                        modo_ass = "com desenho anexado" if assinatura_bytes else "por assinatura eletrônica (nome)"
                         st.success(
-                            f"✅ **Assinado por {assinatura_info['assinante']}** em {assinatura_info['data_hora']} "
-                            f"| Código: `{hash_ass}`"
+                            f"✅ **Fechamento validado ({modo_ass}) por {responsavel_final}** "
+                            f"em {fechamento_info['data']} {fechamento_info['hora']} | Código: `{hash_ass}`"
                         )
                     else:
-                        st.info("Marque a conferência e confirme sua assinatura para liberar o PDF.")
+                        st.info("Marque a caixa de conferência acima (e preencha o Responsável ou desenhe no quadro) para liberar o PDF.")
 
-            if aprovado_geral and assinatura_info:
+            if aprovado_geral and fechamento_info:
                 relatorio = gerar_relatorio_pdf(
-                    nome_usuario.strip(),
+                    fechamento_info["responsavel"],
                     numero_os.strip(),
                     pdf_file.name,
                     metadados,
@@ -680,7 +891,7 @@ if pdf_files:
                     pontos,
                     status_geral,
                     alertas_observacao,
-                    assinatura_info,
+                    fechamento_info,
                 )
                 st.download_button(
                     "📥 Baixar relatório PDF assinado",
@@ -691,7 +902,7 @@ if pdf_files:
                 )
             else:
                 st.button(
-                    "🔒 Baixar relatório PDF (somente após aprovação e assinatura)",
+                    "🔒 Baixar relatório PDF (somente após aprovação e conferência)",
                     disabled=True,
                     key=f"relatorio_bloq_{nome_seguro}",
                 )
