@@ -1,4 +1,6 @@
 import calendar
+import hashlib
+import json
 import re
 from io import BytesIO
 from datetime import date, datetime
@@ -345,8 +347,21 @@ def calcular_status_geral(pontos, padroes_utilizados):
     return "APROVADO — todos os pontos estão dentro dos limites e desvios aceitáveis"
 
 
+def gerar_hash_assinatura(nome_tecnico, numero_os, arquivo_nome, metadados, pontos):
+    payload = {
+        "nome": nome_tecnico,
+        "os": numero_os,
+        "arquivo": arquivo_nome,
+        "certificado": metadados.get("Nº do Certificado", ""),
+        "qtd_pontos": len(pontos),
+    }
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16].upper()
+
+
 def gerar_relatorio_pdf(nome_usuario, numero_os, arquivo_nome, metadados,
-                        padroes_utilizados, pontos, status_geral, alertas_observacao):
+                        padroes_utilizados, pontos, status_geral, alertas_observacao,
+                        assinatura_info):
     buffer = BytesIO()
     doc = SimpleDocTemplate(
         buffer, pagesize=landscape(A4), rightMargin=24, leftMargin=24,
@@ -445,6 +460,31 @@ def gerar_relatorio_pdf(nome_usuario, numero_os, arquivo_nome, metadados,
         for alerta in alertas_observacao:
             conteudo.append(Paragraph(f"• {escape(alerta)}", estilos["Normal"]))
 
+    if assinatura_info:
+        conteudo.extend([
+            Spacer(1, 14),
+            Paragraph("Assinatura e Liberação Técnica", estilos["Heading2"]),
+        ])
+        dados_ass = [[
+            "Assinado eletronicamente por",
+            "Ordem de Serviço (OS)",
+            "Data / Hora da Assinatura",
+            "Código de Verificação (SHA-256)",
+        ], [
+            escape(assinatura_info.get("assinante", nome_usuario)),
+            escape(numero_os),
+            escape(assinatura_info.get("data_hora", "")),
+            escape(assinatura_info.get("hash", "")),
+        ]]
+        tab_ass = Table(dados_ass, colWidths=[240, 150, 170, 190])
+        tab_ass.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.lightgrey),
+            ("GRID", (0, 0), (-1, -1), 0.4, colors.grey),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("FONTSIZE", (0, 0), (-1, -1), 8),
+        ]))
+        conteudo.append(tab_ass)
+
     doc.build(conteudo)
     buffer.seek(0)
     return buffer
@@ -469,7 +509,7 @@ col1, col2 = st.columns(2)
 with col1:
     nome_usuario = st.text_input("Nome do técnico responsável", placeholder="Digite seu nome")
 with col2:
-    numero_os = st.text_input("Número da Ordem de Serviço (OS)", placeholder="Ex.: OS-2026-00125")
+    numero_os = st.text_input("Número da Ordem de Serviço (OS)", placeholder="Ex.: 12875")
 
 opcoes_equipamentos = ["Automático"] + list(regras_rq111.keys())
 tipo_forçado = st.selectbox(
@@ -487,6 +527,7 @@ if pdf_files:
     for pdf_file in pdf_files:
         st.divider()
         st.subheader(f"📄 Certificado: {pdf_file.name}")
+        nome_seguro = re.sub(r"[^A-Za-z0-9_-]", "_", pdf_file.name)
         try:
             texto = extrair_texto_pdf(pdf_file)
             metadados = extrair_metadados(texto, pdf_file.name, regras_rq111, tipo_forçado)
@@ -496,6 +537,7 @@ if pdf_files:
             )
             pontos = validar_pontos_dinamico(texto, equipamento, regras_rq111)
             alertas_observacao = montar_observacoes_alerta(metadados, padroes_utilizados, pontos)
+            status_geral = calcular_status_geral(pontos, padroes_utilizados)
 
             st.write("**📋 Dados identificados no certificado**")
             with st.container(border=True):
@@ -547,7 +589,7 @@ if pdf_files:
                     "Texto lido do certificado",
                     value=texto,
                     height=220,
-                    key=f"texto_extraido_{re.sub(r'[^A-Za-z0-9]', '_', pdf_file.name)}",
+                    key=f"texto_extraido_{nome_seguro}",
                 )
 
             if pontos:
@@ -571,7 +613,6 @@ if pdf_files:
                 for alerta in alertas_observacao:
                     st.warning(alerta)
 
-            status_geral = calcular_status_geral(pontos, padroes_utilizados)
             st.write("### 📌 Resultado automático")
             if status_geral.startswith("APROVADO"):
                 st.success(status_geral)
@@ -580,31 +621,81 @@ if pdf_files:
             else:
                 st.error(status_geral)
 
-            st.write("### 📝 Liberação técnica")
-            if status_geral.startswith("APROVADO") and nome_usuario.strip() and numero_os.strip():
-                confirmar = st.checkbox(
-                    "Conferi os dados extraídos, o equipamento e os limites calculados.",
-                    key=f"conferir_{re.sub(r'[^A-Za-z0-9]', '_', pdf_file.name)}"
-                )
-                if confirmar:
-                    st.success("Conferência registrada nesta sessão.")
-                else:
-                    st.info("Marque a conferência após revisar os dados.")
-            else:
-                st.info("A liberação exige aprovação de todos os pontos, nome do técnico e OS.")
+            st.write("### ✍️ Assinatura e Liberação Técnica")
+            aprovado_geral = status_geral.startswith("APROVADO")
+            dados_tecnico_ok = bool(nome_usuario.strip() and numero_os.strip())
+            assinatura_info = None
 
-            relatorio = gerar_relatorio_pdf(
-                nome_usuario, numero_os, pdf_file.name, metadados,
-                padroes_utilizados, pontos, status_geral, alertas_observacao
-            )
-            nome_seguro = re.sub(r"[^A-Za-z0-9_-]", "_", pdf_file.name)
-            st.download_button(
-                "📥 Baixar relatório PDF",
-                data=relatorio,
-                file_name=f"relatorio_{nome_seguro}.pdf",
-                mime="application/pdf",
-                key=f"relatorio_{nome_seguro}"
-            )
+            if not aprovado_geral:
+                st.error(
+                    "🚫 **Bloqueado:** O certificado possui não conformidade ou pendência. "
+                    "O download do PDF de aprovação só é liberado quando todos os pontos e padrões estiverem aprovados."
+                )
+            elif not dados_tecnico_ok:
+                st.warning(
+                    "⚠️ **Preencha o Nome do técnico responsável e o Número da OS** no topo da página para liberar a assinatura e o PDF."
+                )
+            else:
+                with st.container(border=True):
+                    confirmar = st.checkbox(
+                        "Conferi os dados extraídos, a validade dos padrões e os limites calculados conforme RQ.COR.111.",
+                        key=f"conferir_{nome_seguro}",
+                    )
+                    assinatura_digitada = st.text_input(
+                        "Assinatura do técnico (confirme seu nome completo ou iniciais)",
+                        value=nome_usuario.strip(),
+                        key=f"rubrica_ass_{nome_seguro}",
+                    )
+
+                    if confirmar and assinatura_digitada.strip():
+                        hash_ass = gerar_hash_assinatura(
+                            assinatura_digitada.strip(),
+                            numero_os.strip(),
+                            pdf_file.name,
+                            metadados,
+                            pontos,
+                        )
+                        chave_ts = f"ts_ass_{nome_seguro}_{hash_ass}"
+                        if chave_ts not in st.session_state:
+                            st.session_state[chave_ts] = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+                        assinatura_info = {
+                            "assinante": assinatura_digitada.strip(),
+                            "data_hora": st.session_state[chave_ts],
+                            "hash": hash_ass,
+                        }
+                        st.success(
+                            f"✅ **Assinado por {assinatura_info['assinante']}** em {assinatura_info['data_hora']} "
+                            f"| Código: `{hash_ass}`"
+                        )
+                    else:
+                        st.info("Marque a conferência e confirme sua assinatura para liberar o PDF.")
+
+            if aprovado_geral and assinatura_info:
+                relatorio = gerar_relatorio_pdf(
+                    nome_usuario.strip(),
+                    numero_os.strip(),
+                    pdf_file.name,
+                    metadados,
+                    padroes_utilizados,
+                    pontos,
+                    status_geral,
+                    alertas_observacao,
+                    assinatura_info,
+                )
+                st.download_button(
+                    "📥 Baixar relatório PDF assinado",
+                    data=relatorio,
+                    file_name=f"relatorio_aprovado_{nome_seguro}.pdf",
+                    mime="application/pdf",
+                    key=f"relatorio_{nome_seguro}",
+                )
+            else:
+                st.button(
+                    "🔒 Baixar relatório PDF (somente após aprovação e assinatura)",
+                    disabled=True,
+                    key=f"relatorio_bloq_{nome_seguro}",
+                )
+
         except Exception as e:
             st.error(f"Erro ao processar este certificado: {e}")
 
