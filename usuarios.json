@@ -1,0 +1,9 @@
+{
+  "admin": {
+    "nome": "Junior Antonio da Silva Santos",
+    "matricula": "6754",
+    "senha_hash": "240be518fabd2724ddb6f04eeb1da5967448d7e831c08c8fa822809f74c720a9",
+    "perfil": "ADM",
+    "ativo": true
+  }
+}

@@ -3,9 +3,10 @@ import calendar
 import hashlib
 import json
 import re
-from io import BytesIO
 from datetime import date, datetime
 from html import escape
+from io import BytesIO
+from pathlib import Path
 
 import pandas as pd
 import pdfplumber
@@ -26,6 +27,10 @@ from motor_rq111 import (
 
 st.set_page_config(page_title="Validador de Certificados", page_icon="📄", layout="wide")
 
+ARQ_USUARIOS = Path("usuarios.json")
+ARQ_REGRAS = Path("regras_rq111.json")
+PASTA_ANEXOS = Path("anexos_rq")
+
 MESES_PT = {
     "janeiro": 1, "jan": 1,
     "fevereiro": 2, "fev": 2,
@@ -42,6 +47,307 @@ MESES_PT = {
 }
 
 
+# ==============================================================================
+# AUTENTICAÇÃO E GESTÃO DE USUÁRIOS / ANEXO RQ.COR.111
+# ==============================================================================
+def _hash_senha(senha: str) -> str:
+    return hashlib.sha256(senha.strip().encode("utf-8")).hexdigest()
+
+
+def carregar_usuarios() -> dict:
+    if not ARQ_USUARIOS.exists():
+        padrao = {
+            "admin": {
+                "nome": "Junior Antonio da Silva Santos",
+                "matricula": "6754",
+                "senha_hash": _hash_senha("admin123"),
+                "perfil": "ADM",
+                "ativo": True,
+            }
+        }
+        salvar_usuarios(padrao)
+        return padrao
+    try:
+        with open(ARQ_USUARIOS, "r", encoding="utf-8") as f:
+            dados = json.load(f)
+        if not isinstance(dados, dict) or not dados:
+            raise ValueError("Arquivo vazio")
+        return dados
+    except Exception:
+        return {
+            "admin": {
+                "nome": "Administrador",
+                "matricula": "",
+                "senha_hash": _hash_senha("admin123"),
+                "perfil": "ADM",
+                "ativo": True,
+            }
+        }
+
+
+def salvar_usuarios(usuarios: dict):
+    with open(ARQ_USUARIOS, "w", encoding="utf-8") as f:
+        json.dump(usuarios, f, ensure_ascii=False, indent=2)
+
+
+def salvar_regras_json(regras: dict):
+    with open(ARQ_REGRAS, "w", encoding="utf-8") as f:
+        json.dump(regras, f, ensure_ascii=False, indent=2)
+    st.cache_data.clear()
+
+
+def obter_anexo_rq():
+    if not PASTA_ANEXOS.exists():
+        return None
+    arquivos = sorted(
+        [p for p in PASTA_ANEXOS.iterdir() if p.is_file() and not p.name.startswith(".")],
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    return arquivos[0] if arquivos else None
+
+
+def tela_login():
+    st.markdown("## 🔐 Acesso ao Validador de Certificados (RQ.COR.111)")
+    st.caption("Entre com seu usuário cadastrado pela Engenharia Clínica.")
+
+    col_esq, col_centro, col_dir = st.columns([1, 1.4, 1])
+    with col_centro:
+        with st.form("form_login", border=True):
+            login_in = st.text_input("Usuário", placeholder="Ex.: admin ou junior.santos")
+            senha_in = st.text_input("Senha", type="password", placeholder="Digite sua senha")
+            entrar = st.form_submit_button("Entrar no sistema", use_container_width=True, type="primary")
+
+            if entrar:
+                usuarios = carregar_usuarios()
+                chave = login_in.strip().lower()
+                user = usuarios.get(chave)
+                if not user or not user.get("ativo", True):
+                    st.error("Usuário não encontrado ou inativo.")
+                elif user.get("senha_hash") != _hash_senha(senha_in):
+                    st.error("Senha incorreta.")
+                else:
+                    st.session_state["usuario_logado"] = {
+                        "login": chave,
+                        "nome": user.get("nome", chave),
+                        "matricula": user.get("matricula", ""),
+                        "perfil": user.get("perfil", "TECNICO"),
+                    }
+                    st.rerun()
+
+
+def painel_administracao(regras_rq111: dict):
+    st.subheader("⚙️ Painel do Administrador (ADM)")
+    tab_users, tab_rq, tab_regras = st.tabs([
+        "👥 Usuários e Permissões",
+        "📎 Anexo Oficial RQ.COR.111",
+        "📋 Regras e Parâmetros (JSON)",
+    ])
+
+    # --- ABA 1: USUÁRIOS ---
+    with tab_users:
+        usuarios = carregar_usuarios()
+        st.markdown("#### Usuários cadastrados")
+        lista_u = []
+        for u_login, u_info in usuarios.items():
+            lista_u.append({
+                "Usuário": u_login,
+                "Nome completo": u_info.get("nome", ""),
+                "Matrícula": u_info.get("matricula", ""),
+                "Perfil": u_info.get("perfil", "TECNICO"),
+                "Status": "Ativo" if u_info.get("ativo", True) else "Inativo",
+            })
+        st.dataframe(pd.DataFrame(lista_u), use_container_width=True, hide_index=True)
+
+        c_add, c_edit = st.columns(2)
+        with c_add:
+            st.markdown("#### ➕ Adicionar novo usuário")
+            with st.form("form_novo_usuario", border=True):
+                novo_login = st.text_input("Login (sem espaços)", placeholder="ex.: sabrina.silva").strip().lower()
+                novo_nome = st.text_input("Nome completo", placeholder="Nome que sairá no PDF")
+                nova_mat = st.text_input("Matrícula", placeholder="Ex.: 6754")
+                novo_perfil = st.selectbox("Perfil de acesso", ["TECNICO", "ADM"])
+                nova_senha = st.text_input("Senha inicial", type="password")
+                if st.form_submit_button("Cadastrar usuário", type="primary"):
+                    if not novo_login or not novo_nome or not nova_senha:
+                        st.warning("Preencha login, nome completo e senha.")
+                    elif novo_login in usuarios:
+                        st.error("Este login já existe.")
+                    else:
+                        usuarios[novo_login] = {
+                            "nome": novo_nome.strip(),
+                            "matricula": nova_mat.strip(),
+                            "senha_hash": _hash_senha(nova_senha),
+                            "perfil": novo_perfil,
+                            "ativo": True,
+                        }
+                        salvar_usuarios(usuarios)
+                        st.success(f"Usuário '{novo_login}' cadastrado com sucesso!")
+                        st.rerun()
+
+        with c_edit:
+            st.markdown("#### ✏️ Modificar ou excluir usuário")
+            alvo_login = st.selectbox("Selecione o usuário", list(usuarios.keys()), key="sel_edit_user")
+            dados_alvo = usuarios[alvo_login]
+            with st.form("form_editar_usuario", border=True):
+                ed_nome = st.text_input("Nome completo", value=dados_alvo.get("nome", ""))
+                ed_mat = st.text_input("Matrícula", value=dados_alvo.get("matricula", ""))
+                ed_perfil = st.selectbox(
+                    "Perfil",
+                    ["TECNICO", "ADM"],
+                    index=0 if dados_alvo.get("perfil") != "ADM" else 1,
+                )
+                ed_ativo = st.checkbox("Usuário ativo", value=dados_alvo.get("ativo", True))
+                ed_senha = st.text_input("Nova senha (deixe em branco para manter)", type="password")
+
+                col_b1, col_b2 = st.columns(2)
+                salvar_ed = col_b1.form_submit_button("💾 Salvar alterações", type="primary")
+                excluir_u = col_b2.form_submit_button("🗑️ Excluir usuário")
+
+                if salvar_ed:
+                    usuarios[alvo_login]["nome"] = ed_nome.strip()
+                    usuarios[alvo_login]["matricula"] = ed_mat.strip()
+                    usuarios[alvo_login]["perfil"] = ed_perfil
+                    usuarios[alvo_login]["ativo"] = ed_ativo
+                    if ed_senha.strip():
+                        usuarios[alvo_login]["senha_hash"] = _hash_senha(ed_senha)
+                    salvar_usuarios(usuarios)
+                    st.success(f"Dados de '{alvo_login}' atualizados!")
+                    st.rerun()
+
+                if excluir_u:
+                    qtd_adms = sum(1 for u in usuarios.values() if u.get("perfil") == "ADM" and u.get("ativo", True))
+                    if dados_alvo.get("perfil") == "ADM" and qtd_adms <= 1:
+                        st.error("Não é possível excluir o único ADM ativo do sistema.")
+                    else:
+                        del usuarios[alvo_login]
+                        salvar_usuarios(usuarios)
+                        st.success(f"Usuário '{alvo_login}' excluído.")
+                        st.rerun()
+
+    # --- ABA 2: ANEXO RQ.COR.111 ---
+    with tab_rq:
+        st.markdown("#### 📎 Documento Oficial da RQ.COR.111 (Anexo para consulta)")
+        st.caption("O arquivo enviado aqui fica disponível no botão do topo da tela para todos os técnicos baixarem.")
+        anexo_atual = obter_anexo_rq()
+        if anexo_atual:
+            st.info(f"Arquivo atual anexado: **{anexo_atual.name}** ({round(anexo_atual.stat().st_size / 1024, 1)} KB)")
+            if st.button("🗑️ Remover anexo atual"):
+                anexo_atual.unlink(missing_ok=True)
+                st.success("Anexo removido.")
+                st.rerun()
+        else:
+            st.warning("Nenhum arquivo da RQ.COR.111 anexado ainda.")
+
+        arq_rq = st.file_uploader(
+            "Enviar/substituir anexo da RQ.COR.111 (.pdf, .xlsx, .docx)",
+            type=["pdf", "xlsx", "xls", "docx"],
+            key="upload_anexo_rq",
+        )
+        if arq_rq and st.button("💾 Salvar anexo RQ.COR.111", type="primary"):
+            PASTA_ANEXOS.mkdir(parents=True, exist_ok=True)
+            for antigo in PASTA_ANEXOS.iterdir():
+                if antigo.is_file():
+                    antigo.unlink()
+            destino = PASTA_ANEXOS / arq_rq.name
+            destino.write_bytes(arq_rq.getvalue())
+            st.success(f"Anexo '{arq_rq.name}' salvo e disponibilizado no topo!")
+            st.rerun()
+
+    # --- ABA 3: EDITOR DE REGRAS ---
+    with tab_regras:
+        st.markdown("#### 📋 Gerenciar equipamentos e limites em `regras_rq111.json`")
+        modo_ed = st.radio(
+            "Modo de edição",
+            ["Editar equipamento existente", "Adicionar novo equipamento", "Excluir equipamento", "Editor JSON avançado"],
+            horizontal=True,
+        )
+
+        if modo_ed == "Editar equipamento existente":
+            eq_sel = st.selectbox("Equipamento", list(regras_rq111.keys()), key="adm_eq_edit")
+            bloco_txt = st.text_area(
+                f"Configuração de '{eq_sel}' (JSON)",
+                value=json.dumps(regras_rq111[eq_sel], ensure_ascii=False, indent=2),
+                height=340,
+            )
+            if st.button("💾 Salvar regra deste equipamento", type="primary"):
+                try:
+                    novo_obj = json.loads(bloco_txt)
+                    regras_rq111[eq_sel] = novo_obj
+                    salvar_regras_json(regras_rq111)
+                    st.success(f"Regra de '{eq_sel}' salva com sucesso!")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"JSON inválido: {exc}")
+
+        elif modo_ed == "Adicionar novo equipamento":
+            novo_eq_nome = st.text_input("Nome do novo equipamento (como aparecerá na lista)", placeholder="Ex.: Detector Fetal")
+            modelo_base = {
+                "familia": "Nova Família",
+                "palavras_chave": ["palavra1", "palavra2"],
+                "parametros": [
+                    {
+                        "grandeza": "Frequência Cardíaca Fetal",
+                        "unidade": "BPM",
+                        "palavras_grandeza": ["bpm", "frequencia"],
+                        "desvio_padrao": 5.0,
+                        "tipo_desvio_padrao": "fixo",
+                        "pontos": [
+                            {"ponto": 120, "desvio": 5.0, "tipo_desvio": "fixo", "min": 115.0, "max": 125.0}
+                        ],
+                    }
+                ],
+            }
+            novo_json_txt = st.text_area(
+                "Estrutura de parâmetros (JSON)",
+                value=json.dumps(modelo_base, ensure_ascii=False, indent=2),
+                height=300,
+            )
+            if st.button("➕ Criar equipamento na RQ.COR.111", type="primary"):
+                if not novo_eq_nome.strip():
+                    st.warning("Informe o nome do equipamento.")
+                elif novo_eq_nome.strip() in regras_rq111:
+                    st.error("Já existe um equipamento com esse nome.")
+                else:
+                    try:
+                        regras_rq111[novo_eq_nome.strip()] = json.loads(novo_json_txt)
+                        salvar_regras_json(regras_rq111)
+                        st.success(f"Equipamento '{novo_eq_nome.strip()}' adicionado!")
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"JSON inválido: {exc}")
+
+        elif modo_ed == "Excluir equipamento":
+            eq_del = st.selectbox("Selecione o equipamento para excluir", list(regras_rq111.keys()), key="adm_eq_del")
+            st.warning(f"Atenção: isso removerá '{eq_del}' do arquivo `regras_rq111.json`.")
+            if st.button("🗑️ Confirmar exclusão do equipamento", type="primary"):
+                if len(regras_rq111) <= 1:
+                    st.error("Não é possível excluir o último equipamento.")
+                else:
+                    del regras_rq111[eq_del]
+                    salvar_regras_json(regras_rq111)
+                    st.success(f"Equipamento '{eq_del}' excluído.")
+                    st.rerun()
+
+        else:
+            json_completo = st.text_area(
+                "Arquivo regras_rq111.json completo",
+                value=json.dumps(regras_rq111, ensure_ascii=False, indent=2),
+                height=420,
+            )
+            if st.button("💾 Salvar arquivo regras_rq111.json completo", type="primary"):
+                try:
+                    parsed = json.loads(json_completo)
+                    salvar_regras_json(parsed)
+                    st.success("Arquivo regras_rq111.json salvo!")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Erro de sintaxe JSON: {exc}")
+
+
+# ==============================================================================
+# FUNÇÕES DE EXTRAÇÃO E VALIDAÇÃO
+# ==============================================================================
 @st.cache_data(ttl=60)
 def obter_regras():
     return carregar_regras("regras_rq111.json")
@@ -290,6 +596,30 @@ def extrair_metadados(texto, nome_arquivo, regras, tipo_manual="Automático"):
     return dados
 
 
+def _categoria_equipamento(texto_norm):
+    if not texto_norm:
+        return ""
+    if "balanca" in texto_norm:
+        return "balanca"
+    if "termometro" in texto_norm or "termohigrometro" in texto_norm:
+        return "termometro"
+    if "esfigmomanometro" in texto_norm or "esfigmo" in texto_norm:
+        return "esfigmomanometro"
+    if "eletrocardiografo" in texto_norm:
+        return "eletrocardiografo"
+    if "oximetro" in texto_norm and "monitor" not in texto_norm:
+        return "oximetro"
+    if "triagem" in texto_norm or "sinais vitais" in texto_norm:
+        return "monitor_triagem"
+    if "multiparametro" in texto_norm or "multiparametrico" in texto_norm or "monitor" in texto_norm:
+        return "monitor_multiparametros"
+    if "dea" in texto_norm:
+        return "dea"
+    if "cardioversor" in texto_norm or "desfibrilador" in texto_norm:
+        return "cardioversor"
+    return ""
+
+
 def montar_observacoes_alerta(metadados, padroes_utilizados, pontos):
     alertas = []
 
@@ -321,16 +651,13 @@ def montar_observacoes_alerta(metadados, padroes_utilizados, pontos):
             + "."
         )
 
-    eq_cert = normalizar(metadados.get("Equipamento (Certificado)", ""))
-    regra_ap = normalizar(metadados.get("Regra aplicada (RQ.COR.111)", ""))
-    if eq_cert and regra_ap:
-        if ("monitor" in eq_cert and "desfibrilador" in regra_ap) or (
-            "desfibrilador" in eq_cert and "monitor" in regra_ap
-        ):
-            alertas.append(
-                f"Divergência de identificação: o certificado descreve '{metadados.get('Equipamento (Certificado)')}', "
-                f"mas foi aplicada a regra '{metadados.get('Regra aplicada (RQ.COR.111)')}'."
-            )
+    cat_cert = _categoria_equipamento(normalizar(metadados.get("Equipamento (Certificado)", "")))
+    cat_regra = _categoria_equipamento(normalizar(metadados.get("Regra aplicada (RQ.COR.111)", "")))
+    if cat_cert and cat_regra and cat_cert != cat_regra:
+        alertas.append(
+            f"Divergência de identificação: o certificado descreve '{metadados.get('Equipamento (Certificado)')}', "
+            f"mas foi aplicada a regra '{metadados.get('Regra aplicada (RQ.COR.111)')}'."
+        )
 
     return alertas
 
@@ -350,10 +677,6 @@ def calcular_status_geral(pontos, padroes_utilizados):
 
 
 def quadro_assinatura_opcional(uid):
-    """
-    Quadro HTML5 Canvas para assinatura com o mouse (opcional).
-    Ao clicar em 'Salvar desenho no relatório', o base64 é gravado no sessionStorage/input oculto do Streamlit.
-    """
     state_key = f"assinatura_b64_{uid}"
     if state_key not in st.session_state:
         st.session_state[state_key] = ""
@@ -480,7 +803,6 @@ def quadro_assinatura_opcional(uid):
     """
     components.html(html_code, height=195)
 
-    # Campo sincronizado com o canvas (oculto visualmente via CSS)
     st.markdown(
         f"""
         <style>
@@ -669,14 +991,57 @@ def gerar_relatorio_pdf(nome_usuario, numero_os, arquivo_nome, metadados,
     return buffer
 
 
+# ==============================================================================
+# FLUXO PRINCIPAL DA APLICAÇÃO
+# ==============================================================================
+if "usuario_logado" not in st.session_state:
+    tela_login()
+    st.stop()
+
+usuario_atual = st.session_state["usuario_logado"]
+eh_adm = usuario_atual.get("perfil") == "ADM"
+
+# Barra superior do usuário logado
+top_info, top_btn_adm, top_sair = st.columns([3.2, 1.3, 0.8])
+with top_info:
+    badge_perfil = "🛡️ ADM" if eh_adm else "🔧 Técnico"
+    st.markdown(
+        f"**{badge_perfil}:** {usuario_atual.get('nome')} "
+        f"(`{usuario_atual.get('login')}` | Matrícula: `{usuario_atual.get('matricula') or 'N/I'}`)"
+    )
+with top_btn_adm:
+    if eh_adm:
+        mostrar_adm = st.toggle("⚙️ Painel ADM", value=False)
+    else:
+        mostrar_adm = False
+with top_sair:
+    if st.button("🚪 Sair", use_container_width=True):
+        del st.session_state["usuario_logado"]
+        st.rerun()
+
 st.title("📄 Validador de Certificados de Calibração")
 st.write(
     "Sistema Validador de Calibração — Garantia de Conformidade com a ABNT NBR ISO/IEC 17025 e RQ.COR.111."
 )
 
-if st.button("🔄 Recarregar regras (RQ.COR.111)"):
-    st.cache_data.clear()
-    st.rerun()
+# Barra de ações da RQ.COR.111 (Recarregar regras + Anexo oficial RQ.COR.111)
+col_rec, col_anexo, _ = st.columns([1.4, 1.6, 2.0])
+with col_rec:
+    if st.button("🔄 Recarregar regras (RQ.COR.111)", use_container_width=True):
+        st.cache_data.clear()
+        st.rerun()
+
+with col_anexo:
+    anexo_rq = obter_anexo_rq()
+    if anexo_rq:
+        st.download_button(
+            f"📎 Anexo RQ.COR.111 ({anexo_rq.name})",
+            data=anexo_rq.read_bytes(),
+            file_name=anexo_rq.name,
+            use_container_width=True,
+        )
+    else:
+        st.button("📎 RQ.COR.111 (sem anexo)", disabled=True, use_container_width=True)
 
 try:
     regras_rq111 = obter_regras()
@@ -684,32 +1049,54 @@ except Exception as e:
     st.error(f"Erro ao carregar regras_rq111.json: {e}")
     st.stop()
 
-col1, col2 = st.columns(2)
-with col1:
-    nome_usuario = st.text_input("Nome do técnico responsável", placeholder="Digite seu nome")
-with col2:
-    numero_os = st.text_input("Número da Ordem de Serviço (OS)", placeholder="Ex.: 12875")
+if eh_adm and mostrar_adm:
+    st.divider()
+    painel_administracao(regras_rq111)
+    st.stop()
 
-opcoes_equipamentos = ["Automático"] + list(regras_rq111.keys())
-tipo_forçado = st.selectbox(
-    "Tipo de Equipamento (Lista carregada automaticamente da RQ.COR.111)",
-    opcoes_equipamentos,
-)
+st.divider()
+
+col1, col2 = st.columns([1.4, 1.6])
+with col1:
+    nome_usuario = st.text_input(
+        "Nome do técnico responsável",
+        value=usuario_atual.get("nome", ""),
+        placeholder="Digite seu nome",
+    )
+with col2:
+    opcoes_equipamentos = ["Automático"] + list(regras_rq111.keys())
+    tipo_forcado = st.selectbox(
+        "Tipo de Equipamento (Lista carregada automaticamente da RQ.COR.111)",
+        opcoes_equipamentos,
+    )
 
 pdf_files = st.file_uploader(
-    "Envie os certificados de calibração (.pdf)",
+    "Envie os certificados de calibração (.pdf) — cada PDF terá seu próprio campo de OS",
     type=["pdf"],
     accept_multiple_files=True,
 )
 
 if pdf_files:
-    for pdf_file in pdf_files:
+    for idx_pdf, pdf_file in enumerate(pdf_files):
         st.divider()
-        st.subheader(f"📄 Certificado: {pdf_file.name}")
-        nome_seguro = re.sub(r"[^A-Za-z0-9_-]", "_", pdf_file.name)
+        nome_seguro = f"{idx_pdf}_{re.sub(r'[^A-Za-z0-9_-]', '_', pdf_file.name)}"
+
+        cab_pdf, cab_os = st.columns([2.4, 1.2])
+        with cab_pdf:
+            st.subheader(f"📄 Certificado {idx_pdf + 1}: {pdf_file.name}")
+        with cab_os:
+            numero_os_pdf = st.text_input(
+                f"Número da OS (Certificado {idx_pdf + 1}) *",
+                placeholder="Ex.: 12875",
+                key=f"os_pdf_{nome_seguro}",
+            )
+
         try:
             texto = extrair_texto_pdf(pdf_file)
-            metadados = extrair_metadados(texto, pdf_file.name, regras_rq111, tipo_forçado)
+            metadados = extrair_metadados(texto, pdf_file.name, regras_rq111, tipo_forcado)
+            if numero_os_pdf.strip():
+                metadados["Ordem de Serviço (OS)"] = numero_os_pdf.strip()
+
             equipamento = metadados.get("Regra aplicada (RQ.COR.111)", "")
             padroes_utilizados = extrair_padroes_utilizados(
                 texto, metadados.get("Data da calibração", "")
@@ -802,7 +1189,7 @@ if pdf_files:
 
             st.write("### ✍️ Dados de Fechamento Técnico")
             aprovado_geral = status_geral.startswith("APROVADO")
-            dados_tecnico_ok = bool(nome_usuario.strip() and numero_os.strip())
+            dados_tecnico_ok = bool(nome_usuario.strip() and numero_os_pdf.strip())
             fechamento_info = None
 
             if not aprovado_geral:
@@ -812,7 +1199,7 @@ if pdf_files:
                 )
             elif not dados_tecnico_ok:
                 st.warning(
-                    "⚠️ **Preencha o Nome do técnico responsável e o Número da OS** no topo da página para habilitar o fechamento técnico e o PDF."
+                    f"⚠️ **Preencha o Número da OS do Certificado {idx_pdf + 1}** (e o Nome do técnico responsável) para habilitar o fechamento técnico e o PDF."
                 )
             else:
                 with st.container(border=True):
@@ -842,6 +1229,7 @@ if pdf_files:
                     with f_col4:
                         mat_fech = st.text_input(
                             "Matrícula",
+                            value=usuario_atual.get("matricula", ""),
                             placeholder="Ex.: 6754",
                             key=f"mat_fech_{nome_seguro}",
                         )
@@ -853,13 +1241,12 @@ if pdf_files:
 
                     assinatura_bytes = quadro_assinatura_opcional(nome_seguro)
 
-                    # Libera se marcou a conferência E (tem o nome do responsável preenchido OU desenhou no quadro)
                     if confirmar and (resp_fech.strip() or assinatura_bytes):
                         responsavel_final = resp_fech.strip() or nome_usuario.strip()
                         hash_ass = gerar_hash_assinatura(
                             responsavel_final,
                             mat_fech.strip(),
-                            numero_os.strip(),
+                            numero_os_pdf.strip(),
                             pdf_file.name,
                             metadados,
                             pontos,
@@ -884,7 +1271,7 @@ if pdf_files:
             if aprovado_geral and fechamento_info:
                 relatorio = gerar_relatorio_pdf(
                     fechamento_info["responsavel"],
-                    numero_os.strip(),
+                    numero_os_pdf.strip(),
                     pdf_file.name,
                     metadados,
                     padroes_utilizados,
@@ -894,15 +1281,15 @@ if pdf_files:
                     fechamento_info,
                 )
                 st.download_button(
-                    "📥 Baixar relatório PDF assinado",
+                    f"📥 Baixar relatório PDF assinado (OS {numero_os_pdf.strip()})",
                     data=relatorio,
-                    file_name=f"relatorio_aprovado_{nome_seguro}.pdf",
+                    file_name=f"relatorio_aprovado_OS_{numero_os_pdf.strip()}_{nome_seguro}.pdf",
                     mime="application/pdf",
                     key=f"relatorio_{nome_seguro}",
                 )
             else:
                 st.button(
-                    "🔒 Baixar relatório PDF (somente após aprovação e conferência)",
+                    "🔒 Baixar relatório PDF (somente após aprovação, OS e conferência)",
                     disabled=True,
                     key=f"relatorio_bloq_{nome_seguro}",
                 )
