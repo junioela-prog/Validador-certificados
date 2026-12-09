@@ -57,7 +57,7 @@ def _hash_senha(senha: str) -> str:
 def carregar_usuarios() -> dict:
     if not ARQ_USUARIOS.exists():
         padrao = {
-            "admin": {
+            "junior.santos": {
                 "nome": "Junior Antonio da Silva Santos",
                 "matricula": "6754",
                 "senha_hash": _hash_senha("admin123"),
@@ -75,9 +75,9 @@ def carregar_usuarios() -> dict:
         return dados
     except Exception:
         return {
-            "admin": {
-                "nome": "Administrador",
-                "matricula": "",
+            "junior.santos": {
+                "nome": "Junior Antonio da Silva Santos",
+                "matricula": "6754",
                 "senha_hash": _hash_senha("admin123"),
                 "perfil": "ADM",
                 "ativo": True,
@@ -109,31 +109,96 @@ def obter_anexo_rq():
 
 def tela_login():
     st.markdown("## 🔐 Acesso ao Validador de Certificados (RQ.COR.111)")
-    st.caption("Entre com seu usuário cadastrado pela Engenharia Clínica.")
+    st.caption("Engenharia Clínica — Entre com seu usuário ou faça seu cadastro na aba ao lado.")
 
-    col_esq, col_centro, col_dir = st.columns([1, 1.4, 1])
+    _, col_centro, _ = st.columns([0.9, 1.6, 0.9])
     with col_centro:
-        with st.form("form_login", border=True):
-            login_in = st.text_input("Usuário", placeholder="Ex.: admin ou junior.santos")
-            senha_in = st.text_input("Senha", type="password", placeholder="Digite sua senha")
-            entrar = st.form_submit_button("Entrar no sistema", use_container_width=True, type="primary")
+        tab_entrar, tab_cadastrar = st.tabs(["🔑 Entrar", "📝 Criar novo cadastro"])
 
-            if entrar:
-                usuarios = carregar_usuarios()
-                chave = login_in.strip().lower()
-                user = usuarios.get(chave)
-                if not user or not user.get("ativo", True):
-                    st.error("Usuário não encontrado ou inativo.")
-                elif user.get("senha_hash") != _hash_senha(senha_in):
-                    st.error("Senha incorreta.")
-                else:
-                    st.session_state["usuario_logado"] = {
-                        "login": chave,
-                        "nome": user.get("nome", chave),
-                        "matricula": user.get("matricula", ""),
-                        "perfil": user.get("perfil", "TECNICO"),
-                    }
-                    st.rerun()
+        with tab_entrar:
+            with st.form("form_login", border=True):
+                login_in = st.text_input("Usuário", placeholder="Ex.: junior.santos ou augusto.santos")
+                senha_in = st.text_input("Senha", type="password", placeholder="Digite sua senha")
+                entrar = st.form_submit_button("Entrar no sistema", use_container_width=True, type="primary")
+
+                if entrar:
+                    usuarios = carregar_usuarios()
+                    chave = login_in.strip().lower()
+                    user = usuarios.get(chave)
+                    if not user or not user.get("ativo", True):
+                        st.error("Usuário não encontrado ou inativo.")
+                    elif user.get("senha_hash") != _hash_senha(senha_in):
+                        st.error("Senha incorreta.")
+                    else:
+                        st.session_state["usuario_logado"] = {
+                            "login": chave,
+                            "nome": user.get("nome", chave),
+                            "matricula": user.get("matricula", ""),
+                            "perfil": user.get("perfil", "TECNICO"),
+                        }
+                        st.rerun()
+
+        with tab_cadastrar:
+            with st.form("form_autocadastro", border=True):
+                cad_nome = st.text_input("Nome completo *", placeholder="Ex.: Maria Oliveira Santos")
+                cad_login = st.text_input("Usuário desejado (sem espaços) *", placeholder="Ex.: maria.santos").strip().lower()
+                cad_mat = st.text_input("Matrícula", placeholder="Ex.: 7123")
+                cad_senha = st.text_input("Crie uma senha *", type="password", placeholder="Mínimo 4 caracteres")
+                cad_conf = st.text_input("Confirme a senha *", type="password")
+                cadastrar = st.form_submit_button("Concluir cadastro e entrar", use_container_width=True, type="primary")
+
+                if cadastrar:
+                    usuarios = carregar_usuarios()
+                    if not cad_nome.strip() or not cad_login or not cad_senha.strip():
+                        st.warning("Preencha Nome completo, Usuário e Senha.")
+                    elif not re.match(r"^[a-z0-9._-]+$", cad_login):
+                        st.warning("Use apenas letras minúsculas, números, ponto (.), underline (_) ou hífen (-) no usuário.")
+                    elif cad_login in usuarios:
+                        st.error("Este usuário já está cadastrado. Escolha outro login.")
+                    elif len(cad_senha.strip()) < 4:
+                        st.warning("A senha deve ter pelo menos 4 caracteres.")
+                    elif cad_senha != cad_conf:
+                        st.error("A confirmação não confere com a senha digitada.")
+                    else:
+                        usuarios[cad_login] = {
+                            "nome": cad_nome.strip(),
+                            "matricula": cad_mat.strip(),
+                            "senha_hash": _hash_senha(cad_senha),
+                            "perfil": "TECNICO",
+                            "ativo": True,
+                        }
+                        salvar_usuarios(usuarios)
+                        st.session_state["usuario_logado"] = {
+                            "login": cad_login,
+                            "nome": cad_nome.strip(),
+                            "matricula": cad_mat.strip(),
+                            "perfil": "TECNICO",
+                        }
+                        st.rerun()
+
+
+def popover_alterar_senha(usuario_atual: dict):
+    with st.popover("🔑 Senha", use_container_width=True):
+        st.markdown("**Alterar minha senha**")
+        senha_atual = st.text_input("Senha atual", type="password", key="troca_senha_atual")
+        nova_senha = st.text_input("Nova senha", type="password", key="troca_nova_senha")
+        conf_senha = st.text_input("Confirmar nova senha", type="password", key="troca_conf_senha")
+        if st.button("Salvar nova senha", type="primary", use_container_width=True, key="btn_salvar_minha_senha"):
+            usuarios = carregar_usuarios()
+            login_u = usuario_atual.get("login", "")
+            dados_u = usuarios.get(login_u)
+            if not dados_u:
+                st.error("Usuário não encontrado.")
+            elif dados_u.get("senha_hash") != _hash_senha(senha_atual):
+                st.error("Senha atual incorreta.")
+            elif len(nova_senha.strip()) < 4:
+                st.warning("A nova senha deve ter pelo menos 4 caracteres.")
+            elif nova_senha != conf_senha:
+                st.error("A confirmação não confere com a nova senha.")
+            else:
+                usuarios[login_u]["senha_hash"] = _hash_senha(nova_senha)
+                salvar_usuarios(usuarios)
+                st.success("Senha alterada com sucesso!")
 
 
 def painel_administracao(regras_rq111: dict):
@@ -144,7 +209,6 @@ def painel_administracao(regras_rq111: dict):
         "📋 Regras e Parâmetros (JSON)",
     ])
 
-    # --- ABA 1: USUÁRIOS ---
     with tab_users:
         usuarios = carregar_usuarios()
         st.markdown("#### Usuários cadastrados")
@@ -225,7 +289,6 @@ def painel_administracao(regras_rq111: dict):
                         st.success(f"Usuário '{alvo_login}' excluído.")
                         st.rerun()
 
-    # --- ABA 2: ANEXO RQ.COR.111 ---
     with tab_rq:
         st.markdown("#### 📎 Documento Oficial da RQ.COR.111 (Anexo para consulta)")
         st.caption("O arquivo enviado aqui fica disponível no botão do topo da tela para todos os técnicos baixarem.")
@@ -254,7 +317,6 @@ def painel_administracao(regras_rq111: dict):
             st.success(f"Anexo '{arq_rq.name}' salvo e disponibilizado no topo!")
             st.rerun()
 
-    # --- ABA 3: EDITOR DE REGRAS ---
     with tab_regras:
         st.markdown("#### 📋 Gerenciar equipamentos e limites em `regras_rq111.json`")
         modo_ed = st.radio(
@@ -994,15 +1056,14 @@ def gerar_relatorio_pdf(nome_usuario, numero_os, arquivo_nome, metadados,
 # ==============================================================================
 # FLUXO PRINCIPAL DA APLICAÇÃO
 # ==============================================================================
-if "usuario_logado" not in st.session_state:
+usuario_atual = st.session_state.get("usuario_logado")
+if not isinstance(usuario_atual, dict):
     tela_login()
     st.stop()
 
-usuario_atual = st.session_state["usuario_logado"]
 eh_adm = usuario_atual.get("perfil") == "ADM"
 
-# Barra superior do usuário logado
-top_info, top_btn_adm, top_sair = st.columns([3.2, 1.3, 0.8])
+top_info, top_btn_adm, top_senha, top_sair = st.columns([2.9, 1.2, 0.9, 0.8])
 with top_info:
     badge_perfil = "🛡️ ADM" if eh_adm else "🔧 Técnico"
     st.markdown(
@@ -1014,9 +1075,11 @@ with top_btn_adm:
         mostrar_adm = st.toggle("⚙️ Painel ADM", value=False)
     else:
         mostrar_adm = False
+with top_senha:
+    popover_alterar_senha(usuario_atual)
 with top_sair:
     if st.button("🚪 Sair", use_container_width=True):
-        del st.session_state["usuario_logado"]
+        st.session_state.pop("usuario_logado", None)
         st.rerun()
 
 st.title("📄 Validador de Certificados de Calibração")
@@ -1024,7 +1087,6 @@ st.write(
     "Sistema Validador de Calibração — Garantia de Conformidade com a ABNT NBR ISO/IEC 17025 e RQ.COR.111."
 )
 
-# Barra de ações da RQ.COR.111 (Recarregar regras + Anexo oficial RQ.COR.111)
 col_rec, col_anexo, _ = st.columns([1.4, 1.6, 2.0])
 with col_rec:
     if st.button("🔄 Recarregar regras (RQ.COR.111)", use_container_width=True):
