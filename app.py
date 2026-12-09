@@ -529,8 +529,15 @@ def extrair_padroes_utilizados(texto, data_calibracao_str=""):
     padroes = []
     codigos_vistos = set()
 
-    padrao_linha = re.compile(
+    # Formato LRM (ex.: LRM-HOS-040 Analisador de Infusão L24390/24 LRM Group junho/2026)
+    padrao_linha_lrm = re.compile(
         r"\b([A-Z]{2,6}-[A-Z]{2,6}-\d{2,4})\s+(.+?)\s+([A-Z]?\d{2,6}/\d{2,4})\s+(.+?)\s+((?:[a-zç]+|\d{1,2})/\d{2,4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4})",
+        flags=re.IGNORECASE,
+    )
+
+    # Formato Fresenius (ex.: Analisador de Infusao IDA - 0005 Fluke 13/06/2024 13/06/2025 CAL 04259-24)
+    padrao_linha_fres = re.compile(
+        r"^(.+?)\s+([A-Z]{2,6}\s*-\s*\d{3,6})\s+([A-Za-z0-9\-]+)\s+(\d{2}/\d{2}/\d{4})\s+(\d{2}/\d{2}/\d{4})\s+([A-Z0-9\s\-/]+)$",
         flags=re.IGNORECASE,
     )
 
@@ -538,19 +545,29 @@ def extrair_padroes_utilizados(texto, data_calibracao_str=""):
         l_clean = linha.strip()
         if not l_clean:
             continue
-        m = padrao_linha.search(l_clean)
-        if not m:
-            continue
 
-        codigo = m.group(1).strip().upper()
-        if codigo in codigos_vistos:
-            continue
-        codigos_vistos.add(codigo)
-
-        descricao = m.group(2).strip()
-        certificado = m.group(3).strip()
-        orgao = m.group(4).strip()
-        validade_str = m.group(5).strip()
+        m = padrao_linha_lrm.search(l_clean)
+        if m:
+            codigo = m.group(1).strip().upper()
+            if codigo in codigos_vistos:
+                continue
+            codigos_vistos.add(codigo)
+            descricao = m.group(2).strip()
+            certificado = m.group(3).strip()
+            orgao = m.group(4).strip()
+            validade_str = m.group(5).strip()
+        else:
+            m_f = padrao_linha_fres.match(l_clean)
+            if not m_f:
+                continue
+            descricao = m_f.group(1).strip()
+            codigo = re.sub(r"\s+", "", m_f.group(2).strip().upper())
+            if codigo in codigos_vistos:
+                continue
+            codigos_vistos.add(codigo)
+            orgao = m_f.group(3).strip()
+            validade_str = m_f.group(5).strip()
+            certificado = m_f.group(6).strip()
 
         dt_val = _parse_validade_padrao(validade_str)
         if dt_val is None:
@@ -581,14 +598,16 @@ def extrair_metadados(texto, nome_arquivo, regras, tipo_manual="Automático"):
     linhas = [x.strip() for x in texto.splitlines() if x.strip()]
 
     m_cert = re.search(
-        r"certificado\s+de\s+calibra[çc][ãa]o\s+n[º°\.]*\s*([A-Z0-9\-/]+)",
+        r"certificado(?:\s+de\s+calibra[çc][ãa]o)?(?:\s+n[º°\.]*)?\s*[:\-]?\s*([A-Z0-9\-/]{4,})",
         texto,
         flags=re.IGNORECASE,
     )
-    num_certificado = m_cert.group(1).strip() if m_cert else ""
+    num_certificado = ""
+    if m_cert and m_cert.group(1).lower() not in {"de", "calibracao", "calibração"}:
+        num_certificado = m_cert.group(1).strip()
 
     m_data_cal = re.search(
-        r"data\s+da\s+calibra[çc][ãa]o\s*[:\-]\s*(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})",
+        r"data\s+da\s+(?:calibra[çc][ãa]o|emiss[ãa]o)\s*[:\-]\s*(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})",
         texto,
         flags=re.IGNORECASE,
     )
@@ -605,10 +624,17 @@ def extrair_metadados(texto, nome_arquivo, regras, tipo_manual="Automático"):
         if not re.match(r"^(?:fabricante|marca|modelo|identifica[çc][ãa]o|n[úu]mero)", cand, re.IGNORECASE):
             equipamento_certificado = cand
 
+    if not equipamento_certificado:
+        m_eq_fres = re.search(r"\bequipamento\s*[:\-]\s*([^\n]+)", texto, flags=re.IGNORECASE)
+        if m_eq_fres:
+            cand_f = _limpar_campo_inline(m_eq_fres.group(1))
+            if cand_f and cand_f.lower() not in {"identificação", "identificacao"}:
+                equipamento_certificado = cand_f
+
     padroes_campos = {
         "Cliente": r"(?:cliente|contratante)\s*[:\-]\s*(.+)",
         "Endereço": r"endere[çc]o\s*[:\-]\s*(.+)",
-        "CNPJ": r"CNPJ\s*[:\-]\s*([\d./\-]+)",
+        "CNPJ": r"CNPJ(?:/CPF)?\s*[:\-]\s*([\d./\-]+)",
         "Fabricante": r"(?:fabricante|marca)\s*[:\-]\s*(.+)",
         "Modelo": r"\bmodelo\s*[:\-]\s*(.+)",
         "Número de série": r"(?:n[úu]mero\s+de\s+s[ée]rie|n[º°\.]?\s*s[ée]rie|serial)\s*[:\-]\s*(.+)",
@@ -618,14 +644,19 @@ def extrair_metadados(texto, nome_arquivo, regras, tipo_manual="Automático"):
 
     brutos = {}
     for nome, padrao in padroes_campos.items():
-        for linha in linhas:
+        for i, linha in enumerate(linhas):
             m = re.search(padrao, linha, re.IGNORECASE)
             if m:
                 valor_limpo = _limpar_campo_inline(m.group(1))
+                if not valor_limpo and i + 1 < len(linhas):
+                    valor_limpo = _limpar_campo_inline(linhas[i + 1])
                 if nome == "Endereço":
                     valor_limpo = re.sub(r"\s*-\s*-\s*", " - ", valor_limpo)
                 brutos[nome] = valor_limpo[:180]
                 break
+
+    if not brutos.get("Fabricante") and "fresenius" in texto[:350].lower():
+        brutos["Fabricante"] = "Fresenius Kabi"
 
     dados = {}
     if _valor_valido(num_certificado):
@@ -661,6 +692,8 @@ def extrair_metadados(texto, nome_arquivo, regras, tipo_manual="Automático"):
 def _categoria_equipamento(texto_norm):
     if not texto_norm:
         return ""
+    if "bomba" in texto_norm or "agilia" in texto_norm or "injectomat" in texto_norm or "volumat" in texto_norm or "lf smart" in texto_norm:
+        return "bomba_infusao"
     if "balanca" in texto_norm:
         return "balanca"
     if "termometro" in texto_norm or "termohigrometro" in texto_norm:

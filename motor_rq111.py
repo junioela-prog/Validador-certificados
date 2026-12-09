@@ -104,7 +104,57 @@ def _extrair_bloco_instrumento(texto):
     )
     if m:
         return m.group(1).strip()
+
+    m_fres = re.search(
+        r"identificacao\s+do\s+equipamento(.*?)(?:equipamento\s*\(?s\)?\s+utilizado|medicoes\s+e\s+resultados)",
+        t_norm,
+        flags=re.DOTALL,
+    )
+    if m_fres:
+        return m_fres.group(1).strip()
+
     return t_norm[:1000]
+
+
+def _contem_termo(texto_norm, termo):
+    if not termo:
+        return False
+    return bool(re.search(rf"(?<![a-z0-9]){re.escape(termo)}(?![a-z0-9])", texto_norm))
+
+
+def _identificar_desfibrilador_especifico(alvo_principal, regras):
+    regras_modelos = [
+        (
+            "Desfibrilador - ZOLL M2",
+            lambda t: (_contem_termo(t, "zoll") and _contem_termo(t, "m2"))
+            or _contem_termo(t, "zoll m2"),
+        ),
+        (
+            "Desfibrilador - MINDRAY BeneHeart D3",
+            lambda t: _contem_termo(t, "beneheart")
+            or (_contem_termo(t, "mindray") and _contem_termo(t, "d3")),
+        ),
+        (
+            "Desfibrilador - PHILIPS DFM100",
+            lambda t: _contem_termo(t, "dfm100")
+            or _contem_termo(t, "dfm 100")
+            or (_contem_termo(t, "philips") and _contem_termo(t, "heartstart")),
+        ),
+        (
+            "Desfibrilador - INSTRAMED Cardiomax",
+            lambda t: _contem_termo(t, "cardiomax")
+            or (_contem_termo(t, "instramed") and (_contem_termo(t, "desfibrilador") or _contem_termo(t, "cardioversor"))),
+        ),
+        (
+            "Desfibrilador DEA - NIHON KOHDEN",
+            lambda t: (_contem_termo(t, "nihon") or _contem_termo(t, "kohden"))
+            and (_contem_termo(t, "dea") or _contem_termo(t, "cardiolife") or _contem_termo(t, "desfibrilador")),
+        ),
+    ]
+    for eq_nome, matcher in regras_modelos:
+        if eq_nome in regras and matcher(alvo_principal):
+            return eq_nome
+    return None
 
 
 def identificar_equipamento_dinamico(texto, nome_arquivo, regras, tipo_manual="Automático"):
@@ -126,12 +176,41 @@ def identificar_equipamento_dinamico(texto, nome_arquivo, regras, tipo_manual="A
         if val_cap is not None:
             cap_kg = val_cap / 1000.0 if unid_cap == "g" else val_cap
 
-    if "balanca" in alvo_principal:
-        if "analitica" in alvo_principal and "Balança analítica - Área de processamento" in regras:
+    # 0. Bombas de Infusão e de Seringa (Fresenius / Lifemed)
+    eh_fresenius = _contem_termo(alvo_principal, "fresenius") or _contem_termo(texto_norm[:400], "fresenius")
+    eh_lifemed = _contem_termo(alvo_principal, "lifemed") or _contem_termo(alvo_principal, "lf smart") or _contem_termo(alvo_principal, "lf line")
+    eh_bomba_seringa = (
+        _contem_termo(alvo_principal, "seringa")
+        or _contem_termo(alvo_principal, "agilia sp")
+        or _contem_termo(alvo_principal, "injectomat")
+    )
+    eh_bomba_infusao = (
+        _contem_termo(alvo_principal, "bomba de infusao")
+        or _contem_termo(alvo_principal, "agilia vp")
+        or _contem_termo(alvo_principal, "volumat")
+        or _contem_termo(alvo_principal, "agilia")
+        or eh_lifemed
+    )
+
+    if eh_bomba_seringa and "Bomba de seringa - Fresenius" in regras:
+        return "Bomba de seringa - Fresenius"
+    if eh_bomba_infusao:
+        if eh_lifemed and "Bomba de infusão - Lifemed" in regras:
+            return "Bomba de infusão - Lifemed"
+        if eh_fresenius and "Bomba de infusão - Fresenius" in regras:
+            return "Bomba de infusão - Fresenius"
+        if "Bomba de infusão - Lifemed" in regras:
+            return "Bomba de infusão - Lifemed"
+        if "Bomba de infusão - Fresenius" in regras:
+            return "Bomba de infusão - Fresenius"
+
+    # 1. Balanças
+    if _contem_termo(alvo_principal, "balanca") or _contem_termo(alvo_principal, "balancas"):
+        if _contem_termo(alvo_principal, "analitica") and "Balança analítica - Área de processamento" in regras:
             return "Balança analítica - Área de processamento"
         if (
-            "neonatal" in alvo_principal
-            or "pediatrica" in alvo_principal
+            _contem_termo(alvo_principal, "neonatal")
+            or _contem_termo(alvo_principal, "pediatrica")
             or (cap_kg is not None and cap_kg <= 30)
         ) and "Balança digital - Neonatal" in regras:
             return "Balança digital - Neonatal"
@@ -140,19 +219,9 @@ def identificar_equipamento_dinamico(texto, nome_arquivo, regras, tipo_manual="A
         if "Balança digital e bioimpedância - Adultos" in regras:
             return "Balança digital e bioimpedância - Adultos"
 
-    modelos_especificos = [
-        (["zoll", "m2"], "Desfibrilador - ZOLL M2"),
-        (["mindray", "beneheart", "d3"], "Desfibrilador - MINDRAY BeneHeart D3"),
-        (["philips", "dfm100", "dfm 100"], "Desfibrilador - PHILIPS DFM100"),
-        (["instramed", "cardiomax"], "Desfibrilador - INSTRAMED Cardiomax"),
-        (["nihon", "kohden"], "Desfibrilador DEA - NIHON KOHDEN"),
-    ]
-    for chaves, eq_nome in modelos_especificos:
-        if eq_nome in regras and any(c in alvo_principal for c in chaves):
-            return eq_nome
-
-    if "termometro" in alvo_principal or "termohigrometro" in alvo_principal:
-        if "infravermelho" in alvo_principal:
+    # 2. Termômetros e Termohigrômetros
+    if _contem_termo(alvo_principal, "termometro") or _contem_termo(alvo_principal, "termohigrometro"):
+        if _contem_termo(alvo_principal, "infravermelho"):
             if (
                 re.search(r"(?<![\d,\.])(?:36|38|40)(?:[,\.]0+)?\b", texto_resultados)
                 and not re.search(r"(?<![\d,\.])(?:2|5|8|15|20)(?:[,\.]0+)?\b", texto_resultados)
@@ -162,33 +231,107 @@ def identificar_equipamento_dinamico(texto, nome_arquivo, regras, tipo_manual="A
             if "Termômetro infravermelho - Maletas (amostras e medicamentos)" in regras:
                 return "Termômetro infravermelho - Maletas (amostras e medicamentos)"
 
-        if "freezer" in alvo_principal or re.search(r"(?:°c|oc)\s+-\s*(?:5|10|20)(?:[,\.]\d+)?\b", texto_resultados):
+        if _contem_termo(alvo_principal, "freezer") or re.search(r"(?:°c|oc)\s+-\s*(?:5|10|20)(?:[,\.]\d+)?\b", texto_resultados):
             if "Termômetro ou Termohigrômetro - Freezer" in regras:
                 return "Termômetro ou Termohigrômetro - Freezer"
 
-        if "geladeira" in alvo_principal or "frigobar" in alvo_principal:
+        if _contem_termo(alvo_principal, "geladeira") or _contem_termo(alvo_principal, "frigobar"):
             if "Termômetro ou Termohigrômetro - Geladeira e/ou Frigobar" in regras:
                 return "Termômetro ou Termohigrômetro - Geladeira e/ou Frigobar"
 
         if (
-            "termohigrometro" in alvo_principal
-            or "ambiente" in alvo_principal
+            _contem_termo(alvo_principal, "termohigrometro")
+            or _contem_termo(alvo_principal, "ambiente")
             or "sensor interno" in texto_resultados
             or "%ur" in texto_resultados
             or "umidade" in texto_resultados
         ):
             if "Termohigrômetro - Temperatura Ambiente" in regras:
-                return "Termohigrômetro - Temperatura Ambiente"
+                return "Termômetro ou Termohigrômetro - Temperatura Ambiente"
 
         if "Termômetro ou Termohigrômetro - Geladeira e/ou Frigobar" in regras:
             return "Termômetro ou Termohigrômetro - Geladeira e/ou Frigobar"
 
+    # 3. Esfigmomanômetros
+    if _contem_termo(alvo_principal, "esfigmomanometro") or _contem_termo(alvo_principal, "esfigmo"):
+        if (_contem_termo(alvo_principal, "analogico") or _contem_termo(alvo_principal, "aneroide")) and "Esfigmomanômetro Analógico" in regras:
+            return "Esfigmomanômetro Analógico"
+        if "Esfigmomanômetro Digital" in regras:
+            return "Esfigmomanômetro Digital"
+
+    # 4. Eletrocardiógrafo
+    if (
+        _contem_termo(alvo_principal, "eletrocardiografo")
+        or _contem_termo(alvo_principal, "eletrocardiografos")
+        or (
+            _contem_termo(alvo_principal, "ecg")
+            and not _contem_termo(alvo_principal, "monitor")
+            and not _contem_termo(alvo_principal, "desfibrilador")
+            and not _contem_termo(alvo_principal, "cardioversor")
+        )
+    ) and "Eletrocardiógrafo" in regras:
+        return "Eletrocardiógrafo"
+
+    # 5. Oxímetro de pulso
+    if (
+        _contem_termo(alvo_principal, "oximetro")
+        or _contem_termo(alvo_principal, "oximetros")
+        or _contem_termo(alvo_principal, "oximetria")
+    ) and not _contem_termo(alvo_principal, "monitor"):
+        if "Oxímetro de pulso (leito ou portátil)" in regras:
+            return "Oxímetro de pulso (leito ou portátil)"
+
+    # 6. Monitor de triagem
+    if (
+        _contem_termo(alvo_principal, "triagem")
+        or _contem_termo(alvo_principal, "sinais vitais")
+        or _contem_termo(alvo_principal, "spot vital")
+        or _contem_termo(alvo_principal, "connex")
+    ) and "Monitores de triagem" in regras:
+        return "Monitores de triagem"
+
+    # 7. Monitor multiparâmetros
+    if (
+        _contem_termo(alvo_principal, "multiparametro")
+        or _contem_termo(alvo_principal, "multiparametros")
+        or _contem_termo(alvo_principal, "multiparametrico")
+        or _contem_termo(alvo_principal, "multiparametricos")
+        or re.search(r"\b(?:umec|imec|epm|benevision)\s*\d*\b", alvo_principal)
+        or (
+            _contem_termo(alvo_principal, "monitor")
+            and not _contem_termo(alvo_principal, "desfibrilador")
+            and not _contem_termo(alvo_principal, "cardioversor")
+            and not _contem_termo(alvo_principal, "pressao")
+        )
+    ) and "Monitores multiparâmetros" in regras:
+        return "Monitores multiparâmetros"
+
+    # 8. Desfibriladores específicos / DEA / Cardioversores
+    desfib_esp = _identificar_desfibrilador_especifico(alvo_principal, regras)
+    if desfib_esp:
+        return desfib_esp
+
+    if (
+        _contem_termo(alvo_principal, "dea")
+        or _contem_termo(alvo_principal, "desfibrilador automatico")
+        or _contem_termo(alvo_principal, "desfibrilador externo")
+    ) and "Desfibrilador DEA - NIHON KOHDEN" in regras:
+        return "Desfibrilador DEA - NIHON KOHDEN"
+
+    if (
+        _contem_termo(alvo_principal, "cardioversor")
+        or _contem_termo(alvo_principal, "cardioversores")
+        or _contem_termo(alvo_principal, "desfibrilador")
+    ) and "Cardioversores" in regras:
+        return "Cardioversores"
+
+    # 9. Fallback ponderado por palavras-chave exatas
     melhor_eq = None
     melhor_score = 0
 
     for eq_nome, dados in regras.items():
         palavras = [normalizar(p) for p in dados.get("palavras_chave", []) if p]
-        score = sum(1 for p in palavras if p in alvo_principal)
+        score = sum(len(p) for p in palavras if _contem_termo(alvo_principal, p))
         if score > melhor_score:
             melhor_score = score
             melhor_eq = eq_nome
@@ -369,6 +512,51 @@ def _avaliar_ponto(param, ponto_nominal, ponto_lido, erro_val, inc_val, sensor_a
     }
 
 
+def _extrair_pontos_fresenius(texto_pdf, parametros):
+    if not parametros:
+        return []
+    param = parametros[0]
+
+    medicoes_t1 = {}
+    incertezas_u95 = {}
+
+    padrao_linha_fres = re.compile(
+        r"^\s*(\d+(?:[,\.]\d+)?)\s*ml/h\s+(.+)$",
+        flags=re.IGNORECASE,
+    )
+
+    for linha in texto_pdf.splitlines():
+        m = padrao_linha_fres.match(linha.strip())
+        if not m:
+            continue
+
+        nominal = numero_ptbr(m.group(1))
+        resto = m.group(2)
+        if nominal is None:
+            continue
+
+        resto_sem_unid = re.sub(r"ml/h", " ", resto, flags=re.IGNORECASE)
+        nums = [numero_ptbr(x) for x in re.findall(r"[−\-]?\d+(?:[,\.]\d+)?", resto_sem_unid)]
+        nums = [n for n in nums if n is not None]
+
+        if re.search(r"\b(?:APROVADO|REPROVADO)\b", resto, flags=re.IGNORECASE) and len(nums) >= 6:
+            media_lida = nums[3]
+            erro_pm = nums[5]
+            medicoes_t1[round(nominal, 4)] = (nominal, media_lida, erro_pm)
+        elif len(nums) >= 6:
+            u95 = nums[3]
+            incertezas_u95[round(nominal, 4)] = u95
+
+    itens = []
+    for chave_nom, (nominal, media_lida, erro_pm) in medicoes_t1.items():
+        u95 = incertezas_u95.get(chave_nom, 0.0)
+        item = _avaliar_ponto(param, nominal, media_lida, erro_pm, u95)
+        if item and item not in itens:
+            itens.append(item)
+
+    return itens
+
+
 def _extrair_linhas_unidade_lrm(texto_norm, parametros):
     itens = []
     padrao_medicao = re.compile(
@@ -404,6 +592,14 @@ def validar_pontos_dinamico(texto_pdf, equipamento, regras):
         return []
 
     texto_total_norm = normalizar(texto_pdf)
+
+    if "incerteza (u95)" in texto_pdf.lower() or "medicoes e resultados" in texto_total_norm:
+        pontos_fres = _extrair_pontos_fresenius(texto_pdf, parametros)
+        if pontos_fres:
+            return pontos_fres
+
+    eh_bomba_fluxo = any("fluxo" in normalizar(p.get("grandeza", "")) for p in parametros)
+
     pos_padrao = texto_total_norm.find("indicado no padrao")
     pos_instrumento = texto_total_norm.find("indicado no instrumento")
     padrao_antes_instrumento = (
@@ -464,6 +660,16 @@ def validar_pontos_dinamico(texto_pdf, equipamento, regras):
         if not capturando_tabela:
             continue
 
+        if eh_bomba_fluxo:
+            if re.match(r"^volume\b", linha_norm):
+                contexto_grandeza = "volume_ignorar"
+                continue
+            if re.match(r"^fluxo\b", linha_norm):
+                contexto_grandeza = "fluxo ml/h"
+                continue
+            if contexto_grandeza == "volume_ignorar" and re.match(r"^ml\s+[\d,\.]", linha_norm):
+                continue
+
         if "sensor interno" in linha_norm:
             sensor_atual = "Sensor Interno - IN"
         elif "sensor externo" in linha_norm:
@@ -510,7 +716,7 @@ def validar_pontos_dinamico(texto_pdf, equipamento, regras):
             if any(w in linha_norm for w in [
                 "frequencia cardiaca", "oximetria", "spo2",
                 "respiratoria", "respiracao", "capnografia",
-                "etco2", "energia", "temperatura", "umidade"
+                "etco2", "energia", "temperatura", "umidade", "fluxo"
             ]):
                 contexto_grandeza = linha_norm
             else:
@@ -521,7 +727,7 @@ def validar_pontos_dinamico(texto_pdf, equipamento, regras):
                         break
             continue
 
-        if "/" in linha or re.search(r"\b20[2-3]\d\b", linha):
+        if re.search(r"\b20[2-3]\d\b", linha):
             continue
 
         val1 = numero_ptbr(match_nums[0])
