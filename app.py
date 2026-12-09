@@ -529,13 +529,11 @@ def extrair_padroes_utilizados(texto, data_calibracao_str=""):
     padroes = []
     codigos_vistos = set()
 
-    # Formato LRM (ex.: LRM-HOS-040 Analisador de Infusão L24390/24 LRM Group junho/2026)
     padrao_linha_lrm = re.compile(
         r"\b([A-Z]{2,6}-[A-Z]{2,6}-\d{2,4})\s+(.+?)\s+([A-Z]?\d{2,6}/\d{2,4})\s+(.+?)\s+((?:[a-zç]+|\d{1,2})/\d{2,4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4})",
         flags=re.IGNORECASE,
     )
 
-    # Formato Fresenius (ex.: Analisador de Infusao IDA - 0005 Fluke 13/06/2024 13/06/2025 CAL 04259-24)
     padrao_linha_fres = re.compile(
         r"^(.+?)\s+([A-Z]{2,6}\s*-\s*\d{3,6})\s+([A-Za-z0-9\-]+)\s+(\d{2}/\d{2}/\d{4})\s+(\d{2}/\d{2}/\d{4})\s+([A-Z0-9\s\-/]+)$",
         flags=re.IGNORECASE,
@@ -625,6 +623,11 @@ def extrair_metadados(texto, nome_arquivo, regras, tipo_manual="Automático"):
             equipamento_certificado = cand
 
     if not equipamento_certificado:
+        m_desc = re.search(r"\bdescri[çc][ãa]o\s*[:\-]\s*([^\n]+)", texto, flags=re.IGNORECASE)
+        if m_desc:
+            equipamento_certificado = _limpar_campo_inline(m_desc.group(1))
+
+    if not equipamento_certificado:
         m_eq_fres = re.search(r"\bequipamento\s*[:\-]\s*([^\n]+)", texto, flags=re.IGNORECASE)
         if m_eq_fres:
             cand_f = _limpar_campo_inline(m_eq_fres.group(1))
@@ -637,6 +640,7 @@ def extrair_metadados(texto, nome_arquivo, regras, tipo_manual="Automático"):
         "CNPJ": r"CNPJ(?:/CPF)?\s*[:\-]\s*([\d./\-]+)",
         "Fabricante": r"(?:fabricante|marca)\s*[:\-]\s*(.+)",
         "Modelo": r"\bmodelo\s*[:\-]\s*(.+)",
+        "Faixa nominal": r"faixa\s+nominal\s*[:\-]\s*(.+)",
         "Número de série": r"(?:n[úu]mero\s+de\s+s[ée]rie|n[º°\.]?\s*s[ée]rie|serial)\s*[:\-]\s*(.+)",
         "Identificação / Tag": r"(?:identifica[çc][ãa]o|tag)\s*[:\-]\s*(.+)",
         "Capacidade Máxima": r"Capacidade\s+M[aá]xima\s*[:\-]\s*([\d,\.]+\s*[kKgG]+)",
@@ -675,6 +679,8 @@ def extrair_metadados(texto, nome_arquivo, regras, tipo_manual="Automático"):
         dados["Fabricante"] = brutos["Fabricante"]
     if _valor_valido(brutos.get("Modelo")):
         dados["Modelo"] = brutos["Modelo"]
+    if _valor_valido(brutos.get("Faixa nominal")):
+        dados["Faixa nominal"] = brutos["Faixa nominal"]
     if _valor_valido(brutos.get("Número de série")):
         dados["Número de série"] = brutos["Número de série"]
     if _valor_valido(brutos.get("Identificação / Tag")):
@@ -692,6 +698,8 @@ def extrair_metadados(texto, nome_arquivo, regras, tipo_manual="Automático"):
 def _categoria_equipamento(texto_norm):
     if not texto_norm:
         return ""
+    if "pipeta" in texto_norm or "micropipeta" in texto_norm or "multipette" in texto_norm:
+        return "micropipeta"
     if "bomba" in texto_norm or "agilia" in texto_norm or "injectomat" in texto_norm or "volumat" in texto_norm or "lf smart" in texto_norm:
         return "bomba_infusao"
     if "balanca" in texto_norm:

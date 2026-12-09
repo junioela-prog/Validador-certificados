@@ -54,6 +54,8 @@ def numero_ptbr(valor):
             s = s.replace(",", "")
     elif "," in s:
         s = s.replace(",", ".")
+    elif re.match(r"^[+\-]?\d{1,3}(?:\.\d{3})+$", s):
+        s = s.replace(".", "")
 
     try:
         return float(s)
@@ -98,7 +100,7 @@ def _obter_parametros_equipamento(equipamento, regras):
 def _extrair_bloco_instrumento(texto):
     t_norm = normalizar(texto)
     m = re.search(
-        r"dados\s+do\s+instrumento(.*?)(?:3\s*\.?\s*condi|condicoes\s+ambientais|4\s*\.?\s*procedimento|procedimento\s+de\s+calibracao|5\s*\.?\s*padrao)",
+        r"(?:dados\s+do\s+instrumento|instrumento\s+calibrado)(.*?)(?:3\s*\.?\s*condi|condicoes\s+ambientais|4\s*\.?\s*procedimento|procedimento\s+de\s+calibracao|5\s*\.?\s*padrao|rastreabilidade)",
         t_norm,
         flags=re.DOTALL,
     )
@@ -113,13 +115,69 @@ def _extrair_bloco_instrumento(texto):
     if m_fres:
         return m_fres.group(1).strip()
 
-    return t_norm[:1000]
+    return t_norm[:1200]
 
 
 def _contem_termo(texto_norm, termo):
     if not termo:
         return False
     return bool(re.search(rf"(?<![a-z0-9]){re.escape(termo)}(?![a-z0-9])", texto_norm))
+
+
+def _identificar_micropipeta(alvo_principal, texto_norm, regras):
+    m_faixa = re.search(
+        r"faixa\s+nominal\s*[:\-]?\s*([\d,\.]+)\s*(?:a|ate|-|to)\s*([\d,\.]+)\s*(ul|ml)?",
+        alvo_principal,
+    )
+    f_min = numero_ptbr(m_faixa.group(1)) if m_faixa else None
+    f_max = numero_ptbr(m_faixa.group(2)) if m_faixa else None
+    f_unid = (m_faixa.group(3) or "ul").lower() if m_faixa else "ul"
+    if f_max is not None and f_unid == "ml":
+        f_max_ul = f_max * 1000.0
+    else:
+        f_max_ul = f_max
+
+    if _contem_termo(alvo_principal, "multipette") and "Micropipeta - Eppendorf Multipette M4 (1uL - 10mL)" in regras:
+        return "Micropipeta - Eppendorf Multipette M4 (1uL - 10mL)"
+
+    if _contem_termo(alvo_principal, "sartorius") or _contem_termo(alvo_principal, "abo b") or _contem_termo(alvo_principal, "abo-b"):
+        if "Micropipeta - Sartorius ABO-B (10uL - 360uL)" in regras:
+            return "Micropipeta - Sartorius ABO-B (10uL - 360uL)"
+
+    if _contem_termo(alvo_principal, "kasvi"):
+        if (_contem_termo(alvo_principal, "premium black") or _contem_termo(alvo_principal, "08 canais") or _contem_termo(alvo_principal, "8 canais")) and "Micropipeta - Kasvi Premium Black 08 canais (0,5uL - 10uL)" in regras:
+            return "Micropipeta - Kasvi Premium Black 08 canais (0,5uL - 10uL)"
+        if f_max_ul is not None and f_max_ul <= 250 and "Micropipeta - Kasvi Basic 12 canais (20uL - 200uL)" in regras:
+            return "Micropipeta - Kasvi Basic 12 canais (20uL - 200uL)"
+        if "Micropipeta - Kasvi Basic (100uL - 1000uL)" in regras:
+            return "Micropipeta - Kasvi Basic (100uL - 1000uL)"
+
+    if _contem_termo(alvo_principal, "reference") and "Micropipeta - Eppendorf Reference 1 e 2 (100uL - 1000uL)" in regras:
+        return "Micropipeta - Eppendorf Reference 1 e 2 (100uL - 1000uL)"
+
+    if _contem_termo(alvo_principal, "fixa"):
+        if f_unid == "ml" and "Micropipeta - Eppendorf Research Plus Fixa (0,5uL - 5mL)" in regras:
+            return "Micropipeta - Eppendorf Research Plus Fixa (0,5uL - 5mL)"
+        if "Micropipeta - Eppendorf Research Plus Fixa 1000uL" in regras:
+            return "Micropipeta - Eppendorf Research Plus Fixa 1000uL"
+
+    if f_min is not None and f_max_ul is not None:
+        if f_min <= 1.0 and f_max_ul <= 10.5 and "Micropipeta - Eppendorf Research Plus (0,5uL - 10uL)" in regras:
+            return "Micropipeta - Eppendorf Research Plus (0,5uL - 10uL)"
+        if f_min >= 1.5 and f_max_ul <= 25.0 and "Micropipeta - Eppendorf Research Plus (2uL - 20uL)" in regras:
+            return "Micropipeta - Eppendorf Research Plus (2uL - 20uL)"
+        if f_min >= 5.0 and f_max_ul <= 105.0 and "Micropipeta - Eppendorf Research Plus (10uL - 100uL)" in regras:
+            return "Micropipeta - Eppendorf Research Plus (10uL - 100uL)"
+        if f_min >= 15.0 and f_max_ul <= 250.0 and "Micropipeta - Eppendorf Research Plus (20uL - 200uL)" in regras:
+            return "Micropipeta - Eppendorf Research Plus (20uL - 200uL)"
+        if f_min >= 50.0 and f_max_ul <= 1050.0 and "Micropipeta - Eppendorf Research Plus (100uL - 1000uL)" in regras:
+            return "Micropipeta - Eppendorf Research Plus (100uL - 1000uL)"
+        if f_unid == "ml" and "Micropipeta - Eppendorf Research Plus Fixa (0,5uL - 5mL)" in regras:
+            return "Micropipeta - Eppendorf Research Plus Fixa (0,5uL - 5mL)"
+
+    if "Micropipeta - Eppendorf Research Plus (0,5uL - 10uL)" in regras:
+        return "Micropipeta - Eppendorf Research Plus (0,5uL - 10uL)"
+    return None
 
 
 def _identificar_desfibrilador_especifico(alvo_principal, regras):
@@ -176,7 +234,19 @@ def identificar_equipamento_dinamico(texto, nome_arquivo, regras, tipo_manual="A
         if val_cap is not None:
             cap_kg = val_cap / 1000.0 if unid_cap == "g" else val_cap
 
-    # 0. Bombas de Infusão e de Seringa (Fresenius / Lifemed)
+    # 0A. Micropipetas
+    if (
+        _contem_termo(alvo_principal, "pipeta")
+        or _contem_termo(alvo_principal, "micropipeta")
+        or _contem_termo(alvo_principal, "multipette")
+        or _contem_termo(alvo_principal, "ponteira utilizada")
+        or _contem_termo(texto_norm, "ponteira utilizada")
+    ):
+        pipeta_eq = _identificar_micropipeta(alvo_principal, texto_norm, regras)
+        if pipeta_eq:
+            return pipeta_eq
+
+    # 0B. Bombas de Infusão e de Seringa (Fresenius / Lifemed)
     eh_fresenius = _contem_termo(alvo_principal, "fresenius") or _contem_termo(texto_norm[:400], "fresenius")
     eh_lifemed = _contem_termo(alvo_principal, "lifemed") or _contem_termo(alvo_principal, "lf smart") or _contem_termo(alvo_principal, "lf line")
     eh_bomba_seringa = (
@@ -598,6 +668,9 @@ def validar_pontos_dinamico(texto_pdf, equipamento, regras):
         if pontos_fres:
             return pontos_fres
 
+    eh_micropipeta = any("volume" in normalizar(p.get("grandeza", "")) for p in parametros) and (
+        "micropipeta" in normalizar(equipamento) or "ponteira utilizada" in texto_total_norm
+    )
     eh_bomba_fluxo = any("fluxo" in normalizar(p.get("grandeza", "")) for p in parametros)
 
     pos_padrao = texto_total_norm.find("indicado no padrao")
@@ -639,6 +712,7 @@ def validar_pontos_dinamico(texto_pdf, equipamento, regras):
             "curva de calibração",
             "curva de calibracao",
             "***** fim",
+            "fim dos resultados",
             "observações",
             "observacoes",
             "legendas para interpretação",
@@ -651,6 +725,8 @@ def validar_pontos_dinamico(texto_pdf, equipamento, regras):
         if (
             "resultados da calibração" in l_low
             or "resultados da calibracao" in l_low
+            or l_low == "resultados"
+            or "ponteira utilizada" in l_low
             or ("valor indicado" in l_low and ("padrão" in l_low or "padrao" in l_low or "instrumento" in l_low))
             or ("incerteza" in l_low and "erro" in l_low)
         ):
@@ -706,10 +782,20 @@ def validar_pontos_dinamico(texto_pdf, equipamento, regras):
             "faixa de medicao",
             "temperatura de referência",
             "temperatura de referencia",
+            "ponteira utilizada",
+            "vm",
+            "vr",
+            "im",
+            "veff",
         ]):
             continue
 
-        linha_sem_siglas = re.sub(r"\b(spo2|etco2|co2|m2|d3|dfm100)\b", " ", linha_norm)
+        linha_dados = linha_norm
+        if eh_micropipeta:
+            linha_dados = re.sub(r"^\s*\d+(?:[,\.]\d+)?\s*(?:ul|ml)\b", " ", linha_dados)
+            linha_dados = re.sub(r"\s+>\s*\d+", " ", linha_dados)
+
+        linha_sem_siglas = re.sub(r"\b(spo2|etco2|co2|m2|d3|dfm100|ul|ml)\b", " ", linha_dados)
         match_nums = re.findall(r"([−\-\d,\.]+)", linha_sem_siglas)
 
         if len(match_nums) < 4:
