@@ -113,7 +113,7 @@ def _extrair_bloco_instrumento(texto):
     if m_fres:
         return m_fres.group(1).strip()
 
-    return t_norm[:1000]
+    return t_norm[:1200]
 
 
 def _contem_termo(texto_norm, termo):
@@ -154,6 +154,18 @@ def _identificar_desfibrilador_especifico(alvo_principal, regras):
     for eq_nome, matcher in regras_modelos:
         if eq_nome in regras and matcher(alvo_principal):
             return eq_nome
+    return None
+
+
+def _buscar_chave_regra(regras, candidatos):
+    for cand in candidatos:
+        if cand in regras:
+            return cand
+    cand_norm = {normalizar(c): c for c in candidatos}
+    for chave_real in regras.keys():
+        cn = normalizar(chave_real)
+        if cn in cand_norm:
+            return chave_real
     return None
 
 
@@ -220,37 +232,56 @@ def identificar_equipamento_dinamico(texto, nome_arquivo, regras, tipo_manual="A
             return "Balança digital e bioimpedância - Adultos"
 
     # 2. Termômetros e Termohigrômetros
-    if _contem_termo(alvo_principal, "termometro") or _contem_termo(alvo_principal, "termohigrometro"):
+    eh_termohigro = (
+        _contem_termo(alvo_principal, "termohigrometro")
+        or _contem_termo(alvo_principal, "termo higrometro")
+        or _contem_termo(alvo_principal, "higrometro")
+        or _contem_termo(alvo_principal, "termometro")
+    )
+    if eh_termohigro:
         if _contem_termo(alvo_principal, "infravermelho"):
+            reg_pac = _buscar_chave_regra(regras, ["Termômetro infravermelho - Paciente"])
+            reg_mal = _buscar_chave_regra(regras, ["Termômetro infravermelho - Maletas (amostras e medicamentos)"])
             if (
                 re.search(r"(?<![\d,\.])(?:36|38|40)(?:[,\.]0+)?\b", texto_resultados)
                 and not re.search(r"(?<![\d,\.])(?:2|5|8|15|20)(?:[,\.]0+)?\b", texto_resultados)
-                and "Termômetro infravermelho - Paciente" in regras
+                and reg_pac
             ):
-                return "Termômetro infravermelho - Paciente"
-            if "Termômetro infravermelho - Maletas (amostras e medicamentos)" in regras:
-                return "Termômetro infravermelho - Maletas (amostras e medicamentos)"
+                return reg_pac
+            if reg_mal:
+                return reg_mal
 
-        if _contem_termo(alvo_principal, "freezer") or re.search(r"(?:°c|oc)\s+-\s*(?:5|10|20)(?:[,\.]\d+)?\b", texto_resultados):
-            if "Termômetro ou Termohigrômetro - Freezer" in regras:
-                return "Termômetro ou Termohigrômetro - Freezer"
+        reg_freezer = _buscar_chave_regra(regras, ["Termômetro ou Termohigrômetro - Freezer"])
+        reg_gelad = _buscar_chave_regra(regras, ["Termômetro ou Termohigrômetro - Geladeira e/ou Frigobar"])
+        reg_amb = _buscar_chave_regra(regras, [
+            "Termohigrômetro - Temperatura Ambiente",
+            "Termômetro ou Termohigrômetro - Temperatura Ambiente",
+        ])
+
+        if _contem_termo(alvo_principal, "freezer") or re.search(r"(?:°c|oc)\s*[-−]\s*(?:5|10|20)(?:[,\.]\d+)?\b", texto_resultados):
+            if reg_freezer:
+                return reg_freezer
 
         if _contem_termo(alvo_principal, "geladeira") or _contem_termo(alvo_principal, "frigobar"):
-            if "Termômetro ou Termohigrômetro - Geladeira e/ou Frigobar" in regras:
-                return "Termômetro ou Termohigrômetro - Geladeira e/ou Frigobar"
+            if reg_gelad:
+                return reg_gelad
 
         if (
-            _contem_termo(alvo_principal, "termohigrometro")
-            or _contem_termo(alvo_principal, "ambiente")
+            _contem_termo(alvo_principal, "ambiente")
+            or _contem_termo(alvo_principal, "termohigrometro")
+            or _contem_termo(alvo_principal, "termo higrometro")
+            or _contem_termo(alvo_principal, "higrometro")
             or "sensor interno" in texto_resultados
             or "%ur" in texto_resultados
             or "umidade" in texto_resultados
         ):
-            if "Termohigrômetro - Temperatura Ambiente" in regras:
-                return "Termômetro ou Termohigrômetro - Temperatura Ambiente"
+            if reg_amb:
+                return reg_amb
 
-        if "Termômetro ou Termohigrômetro - Geladeira e/ou Frigobar" in regras:
-            return "Termômetro ou Termohigrômetro - Geladeira e/ou Frigobar"
+        if reg_gelad:
+            return reg_gelad
+        if reg_amb:
+            return reg_amb
 
     # 3. Esfigmomanômetros
     if _contem_termo(alvo_principal, "esfigmomanometro") or _contem_termo(alvo_principal, "esfigmo"):
@@ -351,6 +382,19 @@ def _linha_bate_chave(texto_norm, chaves):
     return False
 
 
+def _parametro_temperatura_padrao(parametros):
+    for param in parametros:
+        if "temperatura" in normalizar(param.get("grandeza", "")):
+            return param
+    return {
+        "grandeza": "Temperatura",
+        "unidade": "°C",
+        "desvio_padrao": 1.5,
+        "tipo_desvio_padrao": "fixo",
+        "pontos": [],
+    }
+
+
 def _parametro_umidade_padrao(parametros):
     for param in parametros:
         if "umidade" in normalizar(param.get("grandeza", "")):
@@ -365,18 +409,18 @@ def _parametro_umidade_padrao(parametros):
 
 
 def _selecionar_parametro(parametros, linha_norm, contexto_norm, contexto_pressao):
-    if re.match(r"^(?:%ur|%rh|ur|rh)\s+[\d,\.\-−]", linha_norm):
+    if re.match(r"^(?:%ur|%rh|ur|rh)\s+[−\-]?\d", linha_norm):
         return _parametro_umidade_padrao(parametros)
 
     if len(parametros) == 1:
         return parametros[0]
 
     mapa_unidades_inicio = [
-        (r"^j\s+[\d,\.\-−]", "energia"),
-        (r"^%spo2\s+[\d,\.\-−]", "oximetria"),
-        (r"^bpm\s+[\d,\.\-−]", "frequencia cardiaca"),
-        (r"^(?:brpm|rpm)\s+[\d,\.\-−]", "respiracao"),
-        (r"^(?:°c|oc|c)\s+[\d,\.\-−]", "temperatura"),
+        (r"^j\s+[−\-]?\d", "energia"),
+        (r"^%spo2\s+[−\-]?\d", "oximetria"),
+        (r"^bpm\s+[−\-]?\d", "frequencia cardiaca"),
+        (r"^(?:brpm|rpm)\s+[−\-]?\d", "respiracao"),
+        (r"^(?:°c|oc|c)\s+[−\-]?\d", "temperatura"),
     ]
     for padrao_unid, alvo_grandeza in mapa_unidades_inicio:
         if re.match(padrao_unid, linha_norm):
@@ -384,7 +428,7 @@ def _selecionar_parametro(parametros, linha_norm, contexto_norm, contexto_pressa
                 if alvo_grandeza in normalizar(param.get("grandeza", "")):
                     return param
 
-    if re.match(r"^%\s+[\d,\.\-−]", linha_norm):
+    if re.match(r"^%\s+[−\-]?\d", linha_norm):
         for param in parametros:
             g_norm = normalizar(param.get("grandeza", ""))
             if "umidade" in g_norm:
@@ -394,7 +438,7 @@ def _selecionar_parametro(parametros, linha_norm, contexto_norm, contexto_pressa
             if "oximetria" in g_norm:
                 return param
 
-    if re.match(r"^mmhg\s+[\d,\.\-−]", linha_norm):
+    if re.match(r"^mmhg\s+[−\-]?\d", linha_norm):
         alvo_p = contexto_pressao or "sistolica"
         for param in parametros:
             g_norm = normalizar(param.get("grandeza", ""))
@@ -413,10 +457,22 @@ def _selecionar_parametro(parametros, linha_norm, contexto_norm, contexto_pressa
             "pontos": [],
         }
 
+    if "umidade" in linha_norm or "%ur" in linha_norm or "ur" in linha_norm.split():
+        return _parametro_umidade_padrao(parametros)
+
+    if "temperatura" in linha_norm or "°c" in linha_norm or "oc" in linha_norm.split():
+        return _parametro_temperatura_padrao(parametros)
+
     for param in parametros:
         chaves = [normalizar(k) for k in param.get("palavras_grandeza", [])]
         if _linha_bate_chave(linha_norm, chaves):
             return param
+
+    if "umidade" in contexto_norm or "%ur" in contexto_norm:
+        return _parametro_umidade_padrao(parametros)
+
+    if "temperatura" in contexto_norm:
+        return _parametro_temperatura_padrao(parametros)
 
     for param in parametros:
         chaves = [normalizar(k) for k in param.get("palavras_grandeza", [])]
@@ -560,7 +616,7 @@ def _extrair_pontos_fresenius(texto_pdf, parametros):
 def _extrair_linhas_unidade_lrm(texto_norm, parametros):
     itens = []
     padrao_medicao = re.compile(
-        r"(?:^|\s)(°c|oc|%ur|ur)\s+([−\-]?\d+(?:[,\.]\d+)?)\s+([−\-]?\d+(?:[,\.]\d+)?)\s+([−\-]?\d+(?:[,\.]\d+)?)\s+([−\-]?\d+(?:[,\.]\d+)?)",
+        r"(?:^|\s)(°c|oc|%ur|%rh|ur|rh)\s+([−\-]?\d+(?:[,\.]\d+)?)\s+([−\-]?\d+(?:[,\.]\d+)?)\s+([−\-]?\d+(?:[,\.]\d+)?)\s+([−\-]?\d+(?:[,\.]\d+)?)",
         flags=re.IGNORECASE,
     )
     for m in padrao_medicao.finditer(texto_norm):
@@ -573,16 +629,103 @@ def _extrair_linhas_unidade_lrm(texto_norm, parametros):
         if None in (val1, val2, inc_val):
             continue
 
-        if "ur" in unid_raw:
+        if "ur" in unid_raw or "rh" in unid_raw:
             param = _parametro_umidade_padrao(parametros)
         else:
-            param = next(
-                (p for p in parametros if "temperatura" in normalizar(p.get("grandeza", ""))),
-                parametros[0],
-            )
+            param = _parametro_temperatura_padrao(parametros)
+
         item = _avaliar_ponto(param, val1, val2, erro_val, inc_val)
         if item and item not in itens:
             itens.append(item)
+    return itens
+
+
+def _extrair_termohigrometro_linhas(texto_pdf, parametros):
+    """Extrai pontos de temperatura e umidade de certificados de termohigrômetro em formatos variados."""
+    itens = []
+    sensor_atual = ""
+    contexto_atual = ""
+
+    for linha in texto_pdf.splitlines():
+        l_low = linha.lower().strip()
+        linha_norm = normalizar(linha)
+        if not l_low:
+            continue
+
+        if any(amb in l_low for amb in [
+            "temperatura do ar",
+            "umidade relativa do ar",
+            "pressão atmosférica",
+            "pressao atmosferica",
+            "hpa",
+        ]):
+            continue
+
+        if "sensor interno" in linha_norm or "canal 1" in linha_norm or "int " in f"{linha_norm} ":
+            sensor_atual = "Sensor Interno - IN"
+        elif "sensor externo" in linha_norm or "canal 2" in linha_norm or "ext " in f"{linha_norm} ":
+            sensor_atual = "Sensor Externo - OUT"
+
+        if "umidade" in linha_norm or "%ur" in linha_norm or "%rh" in linha_norm:
+            contexto_atual = "umidade"
+        elif "temperatura" in linha_norm or "°c" in linha_norm or "oc" in linha_norm:
+            contexto_atual = "temperatura"
+
+        if any(spec in l_low for spec in [
+            "resolução", "resolucao", "fator de abrangência", "fator de abrangencia",
+            "grau de liberdade", "valor indicado", "incerteza de medição", "incerteza de medicao",
+            "faixa de medição", "faixa de medicao", "condições ambientais", "condicoes ambientais",
+        ]):
+            continue
+
+        # Caso 1: Linha dupla (ex.: Temperatura e Umidade no mesmo bloco/linha com unidades explícitas)
+        m_dupla = re.search(
+            r"([−\-]?\d+(?:[,\.]\d+)?)\s*(?:°\s*c|oc)?\s+([−\-]?\d+(?:[,\.]\d+)?)\s*(?:°\s*c|oc)?\s+"
+            r"([−\-]?\d+(?:[,\.]\d+)?)\s*(?:°\s*c|oc)?\s+([−\-]?\d+(?:[,\.]\d+)?)\s*(?:°\s*c|oc)?\s+"
+            r"([−\-]?\d+(?:[,\.]\d+)?)\s*(?:%ur|%rh|%)\s+([−\-]?\d+(?:[,\.]\d+)?)\s*(?:%ur|%rh|%)?",
+            linha_norm,
+            flags=re.IGNORECASE,
+        )
+        if m_dupla:
+            t_nom = numero_ptbr(m_dupla.group(1))
+            t_lid = numero_ptbr(m_dupla.group(2))
+            t_err = numero_ptbr(m_dupla.group(3))
+            t_inc = numero_ptbr(m_dupla.group(4))
+            u_nom = numero_ptbr(m_dupla.group(5))
+            u_lid = numero_ptbr(m_dupla.group(6))
+            if None not in (t_nom, t_lid, t_inc):
+                item_t = _avaliar_ponto(
+                    _parametro_temperatura_padrao(parametros), t_nom, t_lid, t_err, t_inc, sensor_atual
+                )
+                if item_t and item_t not in itens:
+                    itens.append(item_t)
+            if None not in (u_nom, u_lid):
+                item_u = _avaliar_ponto(
+                    _parametro_umidade_padrao(parametros), u_nom, u_lid, None, 0.0, sensor_atual
+                )
+                if item_u and item_u not in itens:
+                    itens.append(item_u)
+            continue
+
+        # Caso 2: Linha padrão com pelo menos 4 números (Nominal, Lido, Erro, Incerteza)
+        if re.search(r"\b20[2-3]\d\b", linha):
+            continue
+
+        nums_raw = re.findall(r"[−\-]?\d+(?:[,\.]\d+)?", linha_norm)
+        nums = [numero_ptbr(x) for x in nums_raw]
+        nums = [n for n in nums if n is not None]
+
+        if len(nums) >= 4:
+            val1, val2, erro_val, inc_val = nums[0], nums[1], nums[2], nums[3]
+            if "%ur" in linha_norm or "%rh" in linha_norm or "umidade" in linha_norm or contexto_atual == "umidade":
+                param = _parametro_umidade_padrao(parametros)
+            else:
+                param = _parametro_temperatura_padrao(parametros)
+
+            item = _avaliar_ponto(param, val1, val2, erro_val, inc_val, sensor_atual)
+            if item and item not in itens:
+                itens.append(item)
+
     return itens
 
 
@@ -599,6 +742,10 @@ def validar_pontos_dinamico(texto_pdf, equipamento, regras):
             return pontos_fres
 
     eh_bomba_fluxo = any("fluxo" in normalizar(p.get("grandeza", "")) for p in parametros)
+    eh_regra_termo = any(
+        "temperatura" in normalizar(p.get("grandeza", "")) or "umidade" in normalizar(p.get("grandeza", ""))
+        for p in parametros
+    )
 
     pos_padrao = texto_total_norm.find("indicado no padrao")
     pos_instrumento = texto_total_norm.find("indicado no instrumento")
@@ -611,7 +758,7 @@ def validar_pontos_dinamico(texto_pdf, equipamento, regras):
 
     pontos_extraidos = []
     linhas = texto_pdf.splitlines()
-    capturando_tabela = False
+    capturando_tabela = eh_regra_termo
     contexto_grandeza = ""
     contexto_pressao = ""
     sensor_atual = ""
@@ -644,7 +791,8 @@ def validar_pontos_dinamico(texto_pdf, equipamento, regras):
             "legendas para interpretação",
             "legendas para interpretacao",
         ]):
-            capturando_tabela = False
+            if not eh_regra_termo:
+                capturando_tabela = False
             sensor_atual = ""
             continue
 
@@ -756,10 +904,10 @@ def validar_pontos_dinamico(texto_pdf, equipamento, regras):
         if item and item not in pontos_extraidos:
             pontos_extraidos.append(item)
 
-    if not pontos_extraidos and any(
-        "temperatura" in normalizar(p.get("grandeza", "")) or "umidade" in normalizar(p.get("grandeza", ""))
-        for p in parametros
-    ):
-        pontos_extraidos = _extrair_linhas_unidade_lrm(texto_total_norm, parametros)
+    if eh_regra_termo:
+        if not pontos_extraidos:
+            pontos_extraidos = _extrair_linhas_unidade_lrm(texto_total_norm, parametros)
+        if not pontos_extraidos:
+            pontos_extraidos = _extrair_termohigrometro_linhas(texto_pdf, parametros)
 
     return pontos_extraidos
