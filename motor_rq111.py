@@ -188,7 +188,6 @@ def identificar_equipamento_dinamico(texto, nome_arquivo, regras, tipo_manual="A
         if val_cap is not None:
             cap_kg = val_cap / 1000.0 if unid_cap == "g" else val_cap
 
-    # 0. Bombas de Infusão e de Seringa (Fresenius / Lifemed)
     eh_fresenius = _contem_termo(alvo_principal, "fresenius") or _contem_termo(texto_norm[:400], "fresenius")
     eh_lifemed = _contem_termo(alvo_principal, "lifemed") or _contem_termo(alvo_principal, "lf smart") or _contem_termo(alvo_principal, "lf line")
     eh_bomba_seringa = (
@@ -216,7 +215,6 @@ def identificar_equipamento_dinamico(texto, nome_arquivo, regras, tipo_manual="A
         if "Bomba de infusão - Fresenius" in regras:
             return "Bomba de infusão - Fresenius"
 
-    # 1. Balanças
     if _contem_termo(alvo_principal, "balanca") or _contem_termo(alvo_principal, "balancas"):
         if _contem_termo(alvo_principal, "analitica") and "Balança analítica - Área de processamento" in regras:
             return "Balança analítica - Área de processamento"
@@ -231,7 +229,6 @@ def identificar_equipamento_dinamico(texto, nome_arquivo, regras, tipo_manual="A
         if "Balança digital e bioimpedância - Adultos" in regras:
             return "Balança digital e bioimpedância - Adultos"
 
-    # 2. Termômetros e Termohigrômetros
     eh_termohigro = (
         _contem_termo(alvo_principal, "termohigrometro")
         or _contem_termo(alvo_principal, "termo higrometro")
@@ -283,14 +280,12 @@ def identificar_equipamento_dinamico(texto, nome_arquivo, regras, tipo_manual="A
         if reg_amb:
             return reg_amb
 
-    # 3. Esfigmomanômetros
     if _contem_termo(alvo_principal, "esfigmomanometro") or _contem_termo(alvo_principal, "esfigmo"):
         if (_contem_termo(alvo_principal, "analogico") or _contem_termo(alvo_principal, "aneroide")) and "Esfigmomanômetro Analógico" in regras:
             return "Esfigmomanômetro Analógico"
         if "Esfigmomanômetro Digital" in regras:
             return "Esfigmomanômetro Digital"
 
-    # 4. Eletrocardiógrafo
     if (
         _contem_termo(alvo_principal, "eletrocardiografo")
         or _contem_termo(alvo_principal, "eletrocardiografos")
@@ -303,7 +298,6 @@ def identificar_equipamento_dinamico(texto, nome_arquivo, regras, tipo_manual="A
     ) and "Eletrocardiógrafo" in regras:
         return "Eletrocardiógrafo"
 
-    # 5. Oxímetro de pulso
     if (
         _contem_termo(alvo_principal, "oximetro")
         or _contem_termo(alvo_principal, "oximetros")
@@ -312,7 +306,6 @@ def identificar_equipamento_dinamico(texto, nome_arquivo, regras, tipo_manual="A
         if "Oxímetro de pulso (leito ou portátil)" in regras:
             return "Oxímetro de pulso (leito ou portátil)"
 
-    # 6. Monitor de triagem
     if (
         _contem_termo(alvo_principal, "triagem")
         or _contem_termo(alvo_principal, "sinais vitais")
@@ -321,7 +314,6 @@ def identificar_equipamento_dinamico(texto, nome_arquivo, regras, tipo_manual="A
     ) and "Monitores de triagem" in regras:
         return "Monitores de triagem"
 
-    # 7. Monitor multiparâmetros
     if (
         _contem_termo(alvo_principal, "multiparametro")
         or _contem_termo(alvo_principal, "multiparametros")
@@ -337,7 +329,6 @@ def identificar_equipamento_dinamico(texto, nome_arquivo, regras, tipo_manual="A
     ) and "Monitores multiparâmetros" in regras:
         return "Monitores multiparâmetros"
 
-    # 8. Desfibriladores específicos / DEA / Cardioversores
     desfib_esp = _identificar_desfibrilador_especifico(alvo_principal, regras)
     if desfib_esp:
         return desfib_esp
@@ -356,7 +347,6 @@ def identificar_equipamento_dinamico(texto, nome_arquivo, regras, tipo_manual="A
     ) and "Cardioversores" in regras:
         return "Cardioversores"
 
-    # 9. Fallback ponderado por palavras-chave exatas
     melhor_eq = None
     melhor_score = 0
 
@@ -533,7 +523,8 @@ def _avaliar_ponto(param, ponto_nominal, ponto_lido, erro_val, inc_val, sensor_a
         return None
 
     desvio_cfg = float(regra_ponto["desvio"])
-    if regra_ponto.get("tipo_desvio") == "percentual":
+    tipo_desvio = regra_ponto.get("tipo_desvio", "fixo")
+    if tipo_desvio == "percentual":
         tolerancia = abs(ponto_nominal) * (desvio_cfg / 100.0)
     else:
         tolerancia = desvio_cfg
@@ -542,15 +533,32 @@ def _avaliar_ponto(param, ponto_nominal, ponto_lido, erro_val, inc_val, sensor_a
     lim_max = regra_ponto.get("max")
 
     erro_real = erro_val if erro_val is not None else (ponto_lido - ponto_nominal)
-    erro_total = abs(erro_real) + abs(inc_val)
+    inc_abs = abs(inc_val)
+    erro_total = abs(erro_real) + inc_abs
 
     dentro_tolerancia = erro_total <= (tolerancia + 1e-6)
     dentro_limites = True
+    lim_min_eff = None
+    lim_max_eff = None
     if lim_min is not None and lim_max is not None:
-        dentro_limites = ((float(lim_min) - 1.5) <= ponto_lido <= (float(lim_max) + 1.5))
+        lim_min_eff = float(lim_min) - 1.5
+        lim_max_eff = float(lim_max) + 1.5
+        dentro_limites = (lim_min_eff <= ponto_lido <= lim_max_eff)
 
     aprovado = dentro_tolerancia and dentro_limites
     grandeza_exibicao = _rotulo_grandeza_com_sensor(param.get("grandeza", ""), sensor_atual)
+    origem_regra = "Ponto calculado" if ponto_antigo else "Parâmetro cadastrado"
+
+    if lim_min_eff is not None and lim_max_eff is not None:
+        status_lim = f"[{fmt_num(lim_min_eff)} .. {fmt_num(lim_max_eff)}] ({'OK' if dentro_limites else 'FORA'})"
+    else:
+        status_lim = "Sem limite min/max cadastrado"
+
+    memoria_calculo = (
+        f"|Erro| + |Incerteza| = |{fmt_num(erro_real)}| + |{fmt_num(inc_abs)}| = {fmt_num(erro_total)} "
+        f"vs Tolerância {fmt_num(tolerancia)} ({'OK' if dentro_tolerancia else 'EXCEDEU'}) | "
+        f"Lido {fmt_num(ponto_lido)} em {status_lim} | Origem: {origem_regra}"
+    )
 
     return {
         "Grandeza": grandeza_exibicao,
@@ -560,10 +568,11 @@ def _avaliar_ponto(param, ponto_nominal, ponto_lido, erro_val, inc_val, sensor_a
         "Limite Mínimo": fmt_num(lim_min) if lim_min is not None else "-",
         "Limite Máximo": fmt_num(lim_max) if lim_max is not None else "-",
         "Erro": erro_real,
-        "Incerteza": abs(inc_val),
+        "Incerteza": inc_abs,
         "Erro Total": erro_total,
         "Desvio Aceitável": tolerancia,
-        "Regra": "Ponto antigo (calculado)" if ponto_antigo else "RQ.COR.111",
+        "Regra": origem_regra,
+        "Memória de Cálculo": memoria_calculo,
         "CONCLUSAO": "Aprovado" if aprovado else "Reprovado",
     }
 
@@ -641,7 +650,6 @@ def _extrair_linhas_unidade_lrm(texto_norm, parametros):
 
 
 def _extrair_termohigrometro_linhas(texto_pdf, parametros):
-    """Extrai pontos de temperatura e umidade de certificados de termohigrômetro em formatos variados."""
     itens = []
     sensor_atual = ""
     contexto_atual = ""
@@ -678,7 +686,6 @@ def _extrair_termohigrometro_linhas(texto_pdf, parametros):
         ]):
             continue
 
-        # Caso 1: Linha dupla (ex.: Temperatura e Umidade no mesmo bloco/linha com unidades explícitas)
         m_dupla = re.search(
             r"([−\-]?\d+(?:[,\.]\d+)?)\s*(?:°\s*c|oc)?\s+([−\-]?\d+(?:[,\.]\d+)?)\s*(?:°\s*c|oc)?\s+"
             r"([−\-]?\d+(?:[,\.]\d+)?)\s*(?:°\s*c|oc)?\s+([−\-]?\d+(?:[,\.]\d+)?)\s*(?:°\s*c|oc)?\s+"
@@ -707,7 +714,6 @@ def _extrair_termohigrometro_linhas(texto_pdf, parametros):
                     itens.append(item_u)
             continue
 
-        # Caso 2: Linha padrão com pelo menos 4 números (Nominal, Lido, Erro, Incerteza)
         if re.search(r"\b20[2-3]\d\b", linha):
             continue
 
