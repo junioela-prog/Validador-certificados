@@ -31,6 +31,12 @@ from motor_rq111 import (
     validar_pontos_dinamico,
 )
 
+try:
+    from parsers_laboratorios import detectar_empresa_certificado, validar_pontos_por_laboratorio
+except Exception:
+    detectar_empresa_certificado = None
+    validar_pontos_por_laboratorio = None
+
 st.set_page_config(page_title="Validador de Certificados", page_icon="📄", layout="wide")
 
 FUSO_SP = ZoneInfo("America/Sao_Paulo")
@@ -703,6 +709,8 @@ def extrair_metadados(texto, nome_arquivo, regras, tipo_manual="Automático"):
     dados["Regra aplicada"] = eq
     dados["Família"] = regras.get(eq, {}).get("familia", "Não informada")
     dados["Fonte da identificação"] = "Manual" if tipo_manual != "Automático" else "Automática"
+    if detectar_empresa_certificado:
+        dados["Laboratório identificado"] = detectar_empresa_certificado(texto, nome_arquivo)
     return dados
 
 
@@ -1271,7 +1279,16 @@ with aba_validador:
                 padroes_utilizados = extrair_padroes_utilizados(
                     texto, metadados.get("Data da calibração", "")
                 )
-                pontos = validar_pontos_dinamico(texto, equipamento, regras_rq111)
+                if validar_pontos_por_laboratorio:
+                    pontos = validar_pontos_por_laboratorio(
+                        texto,
+                        equipamento,
+                        regras_rq111,
+                        nome_arquivo=pdf_file.name,
+                        arquivo_pdf=pdf_file,
+                    )
+                else:
+                    pontos = validar_pontos_dinamico(texto, equipamento, regras_rq111)
                 alertas_observacao = montar_observacoes_alerta(metadados, padroes_utilizados, pontos)
                 status_geral = calcular_status_geral(pontos, padroes_utilizados)
 
