@@ -3,3 +3,4 @@ pandas
 pdfplumber
 reportlab
 openpyxl
+requests
